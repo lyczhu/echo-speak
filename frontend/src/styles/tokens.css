@@ -1,0 +1,47 @@
+/* Design tokens for a mobile-first single-column layout. 360px is the baseline;
+   widths from 768px up only widen the shell, they do not restructure it. */
+:root {
+  --c-bg: #f6f7f9;
+  --c-surface: #ffffff;
+  --c-text: #16181d;
+  --c-muted: #6a7280;
+  --c-border: #e3e6ea;
+  --c-primary: #2f6fed;
+  --c-danger: #d93b3b;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+
+  /* Body text stays at 16px: anything smaller inside an input makes iOS zoom on focus. */
+  --font-body: 16px;
+  /* Auxiliary text only (hints, reasons); never use on inputs. */
+  --font-small: 14px;
+  --font-title: 20px;
+
+  --tap: 44px;
+  --radius: 12px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--c-bg);
+  color: var(--c-text);
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  font-size: var(--font-body);
+  line-height: 1.5;
+}

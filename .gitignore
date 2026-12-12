@@ -1,0 +1,59 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build output
+dist/
+dist-ssr/
+*.local
+*.tsbuildinfo
+
+# env / secrets
+.env
+.env.*
+!.env.example
+.certs/
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# runtime data: SQLite database and recorded audio
+.data/
+*.db
+*.sqlite3
+
+# Design and planning documents stay local
+docs/
+
+# Phase 0 vendor validation: probe scripts and human recordings stay local
+backend/scripts/phase0/
+
+# Local run output: acceptance clips, probe audio, reports
+out/
+
+# test / coverage
+coverage/
+.nyc_output/
+htmlcov/
+.coverage
+playwright-report/
+test-results/
+
+# logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# editor / os
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
