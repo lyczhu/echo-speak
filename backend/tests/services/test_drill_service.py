@@ -97,6 +97,8 @@ def test_repeat_after_uses_the_server_side_target(db_session):
     assert result["assessment"]["words"][0]["phonemes"][0]["score"] == 12
     assert len(result["feedback"]) <= 2
     assert result["feedback"][0]["type"] == "pronunciation"
+    # The key names the reference word and the phone position, never the recognized phone.
+    assert service.library()["weak"] == [{"key": "think#0", "evidenceCount": 1}]
 
 
 def test_speak_answer_skips_assessment(db_session):

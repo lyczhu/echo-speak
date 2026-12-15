@@ -14,6 +14,7 @@ from app.db.models import (
     naive_utcnow,
 )
 from app.db.models import Session as DrillSession
+from app.domain.weakness import WeaknessKind
 
 
 class Repo:
@@ -117,7 +118,7 @@ class Repo:
         self.s.add(Chunk(**fields))
         self.s.commit()
 
-    def bump_weakness(self, kind: str, key: str) -> None:
+    def bump_weakness(self, kind: WeaknessKind, key: str) -> None:
         row = self.s.scalar(select(Weakness).where(Weakness.kind == kind, Weakness.key == key))
         if row:
             row.evidence_count += 1

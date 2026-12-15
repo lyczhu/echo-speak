@@ -5,6 +5,7 @@ from app.db.repo import Repo
 from app.domain.coach import COACH_PROMPT_VERSION, FeedbackDraft, analyze_turn
 from app.domain.drill import SPEED_BY_LEVEL, pick_prompt, plan_task, retell_ok
 from app.domain.level import next_level
+from app.domain.weakness import phoneme_key, pick_phoneme
 from app.lib.audio import store_audio, to_pcm16k
 from app.lib.log import log_provider
 
@@ -117,16 +118,13 @@ class DrillService:
                 input_units=len(pcm) // 32_000,
             ):
                 assessment = self.assessment.assess_sentence(pcm, target_text)
-            # Sentence mode returns no reference phone, so a misread is found by score alone and
-            # the word is the only thing the feedback can name.
-            pitch = next(
-                (
-                    (word.word, phone)
+            # Sentence mode returns no reference phone, so a misread is found by score alone; the
+            # word and the phone's position are what the feedback and the key can name.
+            pitch = pick_phoneme(
+                [
+                    (word.word, word.score, [phone.score for phone in word.phonemes])
                     for word in assessment.words
-                    for phone in word.phonemes
-                    if phone.score < 30
-                ),
-                None,
+                ]
             )
 
         level = self.repo.ensure_user().speaking_level
@@ -215,7 +213,7 @@ class DrillService:
             ]
         )
         if pitch:
-            self.repo.bump_weakness("phoneme", f"{pitch[0]}:{pitch[1].actual}")
+            self.repo.bump_weakness("phoneme", phoneme_key(*pitch))
         # A clean repeat is what earns a chunk; storing it on every turn would fill the library
         # with sentences the learner never managed to say. The content check matters because the
         # assessment compares the audio to ref_text even when the learner said something else.
