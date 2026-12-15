@@ -1,0 +1,369 @@
+from app.adapters.types import ASRProvider, AssessmentProvider, LLMProvider, TTSProvider
+from app.db.models import Session as DrillSession
+from app.db.models import naive_utcnow
+from app.db.repo import Repo
+from app.domain.coach import COACH_PROMPT_VERSION, FeedbackDraft, analyze_turn
+from app.domain.drill import SPEED_BY_LEVEL, pick_prompt, plan_task, retell_ok
+from app.domain.level import next_level
+from app.lib.audio import store_audio, to_pcm16k
+from app.lib.log import log_provider
+
+
+class DrillService:
+    def __init__(
+        self,
+        repo: Repo,
+        asr: ASRProvider,
+        assessment: AssessmentProvider,
+        tts: TTSProvider,
+        llm: LLMProvider,
+        hotwords: list[str] | None = None,
+    ) -> None:
+        self.repo = repo
+        self.asr = asr
+        self.assessment = assessment
+        self.tts = tts
+        self.llm = llm
+        self.hotwords = hotwords or []
+
+    # --- session ---
+    def start_session(self, scenario_slug: str) -> DrillSession:
+        scenario = self.repo.find_scenario_by_slug(scenario_slug)
+        if scenario is None:
+            raise ValueError(f"unknown scenario {scenario_slug}")
+        user = self.repo.ensure_user()
+        # The listening turn uses the level the learner picked; the answer turn is graded against
+        # speaking_level inside submit_turn, which is one step lower by default.
+        return self.repo.insert_session(scenario_id=scenario.id, difficulty=user.listening_level)
+
+    def next_task(self, session_id: str) -> dict:
+        session = self.repo.find_session(session_id)
+        if session is None:
+            raise ValueError(f"unknown session {session_id}")
+        scenario = (
+            self.repo.find_scenario_by_id(session.scenario_id) if session.scenario_id else None
+        )
+        due = self.repo.due_chunks()
+        turn_count = self.repo.count_turns(session_id)
+        target = self.repo.repeat_target(session_id) if turn_count >= 2 else None
+        if target:
+            task = {
+                "kind": "repeat_after",
+                "promptText": target,
+                "hintZh": "照着改后的版本再说一遍",
+                "targetText": target,
+            }
+        else:
+            # The current session is already inserted, so subtract it to get "sessions before this one".
+            session_index = (
+                max(0, self.repo.count_sessions_for_scenario(scenario.id) - 1) if scenario else 0
+            )
+            prompt_text, hint_zh = pick_prompt(
+                scenario.prompts if scenario else [],
+                level=session.difficulty,
+                session_index=session_index,
+            )
+            # A due chunk takes over the listening turn, not the whole session: the five-step loop
+            # still runs, and the retell is graded against the chunk that was actually played.
+            reference = due[0].text_en if due and turn_count == 0 else prompt_text
+            if turn_count < 2:
+                task = plan_task(turn_count, reference, prompt_text)
+            else:
+                # No blocking item means there is nothing to repeat; one more answer keeps the
+                # loop alive instead of dead-ending the client on a 404.
+                task = {
+                    "kind": "speak_answer",
+                    "promptText": prompt_text,
+                    "hintZh": "再说一句，换种说法",
+                }
+            task["hintZh"] = hint_zh or task["hintZh"]
+            self.repo.update_session_prompt(session_id, reference)
+        audio, mime = self.tts.speak(task["promptText"], rate=SPEED_BY_LEVEL[session.difficulty])
+        path, _ = store_audio(audio, "mp3")
+        return {
+            **task,
+            "sessionId": session_id,
+            "aiAudioUrl": f"/api/audio/{path.name}",
+            "difficulty": session.difficulty,
+        }
+
+    # --- turn ---
+    def submit_turn(
+        self, *, session_id: str, kind: str, audio: bytes, ext: str, duration_ms: int
+    ) -> dict:
+        session = self.repo.find_session(session_id)
+        if session is None:
+            raise ValueError(f"unknown session {session_id}")
+        path, mime = store_audio(audio, ext)
+        # The repeat target is whatever the server told the learner to say; accepting it from the
+        # request would let a client grade itself against a sentence of its own choosing.
+        target_text = self.repo.repeat_target(session_id) if kind == "repeat_after" else None
+        if kind == "repeat_after" and not target_text:
+            raise ValueError("no feedback item to repeat")
+
+        with log_provider(
+            self.repo.s, provider=self.asr.name, model=self.asr.model, input_units=len(audio)
+        ):
+            asr_result = self.asr.transcribe(audio, ext=ext, hotwords=self.hotwords)
+
+        assessment = None
+        pitch = None
+        if kind == "repeat_after":
+            pcm = to_pcm16k(audio, ext)
+            with log_provider(
+                self.repo.s,
+                provider=self.assessment.name,
+                model=self.assessment.model,
+                input_units=len(pcm) // 32_000,
+            ):
+                assessment = self.assessment.assess_sentence(pcm, target_text)
+            # Sentence mode returns no reference phone, so a misread is found by score alone and
+            # the word is the only thing the feedback can name.
+            pitch = next(
+                (
+                    (word.word, phone)
+                    for word in assessment.words
+                    for phone in word.phonemes
+                    if phone.score < 30
+                ),
+                None,
+            )
+
+        level = self.repo.ensure_user().speaking_level
+        drafts: list[FeedbackDraft] = []
+        pending = False
+        retell = None
+        if kind == "listen_retell":
+            # Retelling is a comprehension check, not a correction: it is judged against the prompt
+            # the server served, and a miss becomes the one blocking item the repeat turn works on.
+            target_text = session.prompt_text
+            retell = retell_ok(asr_result.text, target_text or "")
+            if not retell:
+                drafts = [
+                    FeedbackDraft(
+                        type="fluency",
+                        severity="blocking",
+                        span=target_text or "",
+                        sayable_version=target_text or asr_result.text,
+                        reason_zh="关键信息没抓住，再听一遍",
+                        level_tag="i",
+                    )
+                ]
+                # Every retell in this session failed: drop now instead of waiting for the tap count.
+                if session.difficulty > 1:
+                    self._drop_session_level(session, "retell failed")
+        else:
+            try:
+                with log_provider(
+                    self.repo.s,
+                    provider=self.llm.name,
+                    model=self.llm.model,
+                    prompt_version=COACH_PROMPT_VERSION,
+                ):
+                    drafts = analyze_turn(asr_result.text, level, self.llm)
+            except Exception:  # noqa: BLE001
+                # The audio and transcript are still worth keeping: analysis can be re-run offline.
+                pending = True
+
+        pronounced = (
+            [
+                FeedbackDraft(
+                    type="pronunciation",
+                    severity="blocking",
+                    span=pitch[0],
+                    sayable_version=target_text or asr_result.text,
+                    reason_zh=f"{pitch[0]} 里有音没读准，放慢再读一遍",
+                    level_tag="i",
+                )
+            ]
+            if pitch
+            else []
+        )
+        chosen = (pronounced + drafts)[:2]
+        # Blocking items are what the repeat turn exists for; at most two rows reach it.
+        blocking = [item for item in chosen if item.severity == "blocking"]
+        shown = {id(item) for item in (blocking[:2] or chosen[:1])}
+
+        turn = self.repo.insert_turn(
+            session_id=session_id,
+            index=self.repo.count_turns(session_id),
+            kind=kind,
+            audio_path=str(path),
+            audio_mime=mime,
+            # Recorded speaking time comes from the client; the provider round-trip is logged instead.
+            audio_ms=duration_ms,
+            transcript=asr_result.text,
+            retell_ok=retell,
+            target_text=target_text,
+            assessment=assessment.model_dump() if assessment else None,
+            analyze_pending=pending,
+        )
+        self.repo.insert_feedback(
+            [
+                {
+                    "turn_id": turn.id,
+                    "type": item.type,
+                    "severity": item.severity,
+                    "span": item.span,
+                    "sayable_version": item.sayable_version,
+                    "advanced_version": item.advanced_version or None,
+                    "reason_zh": item.reason_zh,
+                    "level_tag": item.level_tag,
+                    "show_in_repeat": id(item) in shown,
+                }
+                for item in chosen
+            ]
+        )
+        if pitch:
+            self.repo.bump_weakness("phoneme", f"{pitch[0]}:{pitch[1].actual}")
+        # A clean repeat is what earns a chunk; storing it on every turn would fill the library
+        # with sentences the learner never managed to say. The content check matters because the
+        # assessment compares the audio to ref_text even when the learner said something else.
+        if (
+            kind == "repeat_after"
+            and not any(item.severity == "blocking" for item in chosen)
+            and retell_ok(asr_result.text, target_text or "")
+        ):
+            self.repo.upsert_chunk(
+                text_en=target_text or asr_result.text,
+                intent_zh="重说通过",
+                source_turn_id=turn.id,
+            )
+
+        return {
+            "turnId": turn.id,
+            "transcript": asr_result.text,
+            "assessment": assessment.model_dump() if assessment else None,
+            "analyzePending": pending,
+            "feedback": [
+                {
+                    "type": item.type,
+                    "severity": item.severity,
+                    "sayableVersion": item.sayable_version,
+                    "advancedVersion": item.advanced_version,
+                    "reasonZh": item.reason_zh,
+                }
+                for item in chosen
+            ],
+        }
+
+    def get_feedback(self, turn_id: str) -> dict:
+        turn = self.repo.find_turn(turn_id)
+        if turn is None:
+            raise ValueError(f"unknown turn {turn_id}")
+        return {
+            "transcript": turn.transcript,
+            "assessment": turn.assessment,
+            "analyzePending": turn.analyze_pending,
+            "items": [
+                {
+                    "type": row.type,
+                    "severity": row.severity,
+                    "sayableVersion": row.sayable_version,
+                    "advancedVersion": row.advanced_version,
+                    "reasonZh": row.reason_zh,
+                    "showInRepeat": row.show_in_repeat,
+                }
+                for row in self.repo.feedback_of_turn(turn_id)
+            ],
+        }
+
+    # --- settle ---
+    def _drop_session_level(self, session: DrillSession, reason: str) -> None:
+        before = session.difficulty
+        session.difficulty = before - 1
+        session.misses = 0
+        self.repo.s.commit()
+        self.repo.insert_level_event(
+            dimension="listening",
+            from_level=before,
+            to_level=session.difficulty,
+            source="auto",
+            reason=reason,
+            session_id=session.id,
+        )
+
+    def report_misunderstood(self, session_id: str) -> dict:
+        """Two taps inside one session drop the level at once; waiting for the session to end
+        leaves the learner stuck in audio they cannot follow."""
+        session = self.repo.find_session(session_id)
+        if session is None:
+            raise ValueError(f"unknown session {session_id}")
+        if self.repo.bump_session_miss(session_id) < 2 or session.difficulty <= 1:
+            return {"difficulty": session.difficulty}
+        self._drop_session_level(session, "in-session")
+        return {"difficulty": session.difficulty}
+
+    def finish_session(self, session_id: str) -> dict:
+        self.repo.update_session(session_id, status="completed", ended_at=naive_utcnow())
+        # The end-of-session pass is where two good sessions in a row earn a level up.
+        user = self.repo.ensure_user()
+        current = user.listening_level
+        level, reason = next_level(current, self.repo.recent_retell_rates(2))
+        if reason != "none" and level != current:
+            self.repo.update_listening_level(level)
+            self.repo.insert_level_event(
+                dimension="listening",
+                from_level=current,
+                to_level=level,
+                source="auto",
+                reason=reason,
+            )
+        return {"dueChunks": len(self.repo.due_chunks()), "level": level}
+
+    def library(self) -> dict:
+        return {
+            "due": [
+                {"textEn": row.text_en, "intentZh": row.intent_zh} for row in self.repo.due_chunks()
+            ],
+            "weak": [
+                {"key": row.key, "evidenceCount": row.evidence_count}
+                for row in self.repo.list_weakness()
+            ],
+        }
+
+    # --- level ---
+    def settings_view(self) -> dict:
+        user = self.repo.ensure_user()
+        return {
+            "level": user.listening_level,
+            "speakingLevel": user.speaking_level,
+            "onboarded": user.onboarded_at is not None,
+            "spokenTodayMs": self.repo.spoken_ms_today(),
+            "activeDaysLastWeek": self.repo.active_days_last_week(),
+            "history": [
+                {"fromLevel": row.from_level, "toLevel": row.to_level, "reason": row.reason}
+                for row in self.repo.level_history()
+            ],
+        }
+
+    def adjust_level(self, manual: str) -> dict:
+        # "Too hard / too easy" is about the audio just heard, so it moves the listening level;
+        # the speaking level follows from it.
+        current = self.repo.ensure_user().listening_level
+        level, reason = next_level(current, [], manual)
+        if reason == "none":
+            return {"level": current}
+        self.repo.update_listening_level(level)
+        self.repo.insert_level_event(
+            dimension="listening",
+            from_level=current,
+            to_level=level,
+            source="manual",
+            reason=manual,
+        )
+        return {"level": level}
+
+    def complete_onboard(self, level: int, skipped: bool = False) -> dict:
+        previous = self.repo.ensure_user().listening_level
+        self.repo.mark_onboarded(level)
+        # `source` records who decided, `reason` records why. A skip has to be distinguishable
+        # from a real pick, otherwise the history cannot tell "chose D1" from "took the default".
+        self.repo.insert_level_event(
+            dimension="listening",
+            from_level=previous,
+            to_level=level,
+            source="self_select",
+            reason="skipped, default D1" if skipped else "self_select",
+        )
+        return {"ok": True}

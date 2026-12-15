@@ -1,0 +1,205 @@
+from datetime import datetime, timedelta
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.db.models import (
+    Chunk,
+    FeedbackItem,
+    LevelEvent,
+    Scenario,
+    Turn,
+    User,
+    Weakness,
+    naive_utcnow,
+)
+from app.db.models import Session as DrillSession
+
+
+class Repo:
+    def __init__(self, session: Session) -> None:
+        self.s = session
+
+    # scenario
+    def find_scenario_by_slug(self, slug: str) -> Scenario | None:
+        return self.s.scalar(select(Scenario).where(Scenario.slug == slug))
+
+    def find_scenario_by_id(self, scenario_id: str) -> Scenario | None:
+        return self.s.get(Scenario, scenario_id)
+
+    # session
+    def insert_session(self, *, scenario_id: str, difficulty: int) -> DrillSession:
+        row = DrillSession(
+            type="scenario", scenario_id=scenario_id, difficulty=difficulty, status="active"
+        )
+        self.s.add(row)
+        self.s.commit()
+        self.s.refresh(row)
+        return row
+
+    def find_session(self, session_id: str) -> DrillSession | None:
+        return self.s.get(DrillSession, session_id)
+
+    def update_session(self, session_id: str, **patch: object) -> None:
+        row = self.s.get(DrillSession, session_id)
+        if row is None:
+            return
+        for key, value in patch.items():
+            setattr(row, key, value)
+        self.s.commit()
+
+    # turn
+    def count_turns(self, session_id: str) -> int:
+        statement = select(func.count()).select_from(Turn).where(Turn.session_id == session_id)
+        return int(self.s.scalar(statement) or 0)
+
+    def count_sessions_for_scenario(self, scenario_id: str) -> int:
+        """Drives prompt rotation: a scenario walks its template list in order, then starts over."""
+        statement = (
+            select(func.count())
+            .select_from(DrillSession)
+            .where(DrillSession.scenario_id == scenario_id)
+        )
+        return int(self.s.scalar(statement) or 0)
+
+    def spoken_ms_today(self) -> int:
+        today = naive_utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+        statement = select(func.coalesce(func.sum(Turn.audio_ms), 0)).where(
+            Turn.created_at >= today
+        )
+        return int(self.s.scalar(statement) or 0)
+
+    def repeat_target(self, session_id: str) -> str | None:
+        """The repeat turn must say the same sentence the feedback proposed, never one the client sends."""
+        row = self.s.scalars(
+            select(FeedbackItem)
+            .join(Turn, Turn.id == FeedbackItem.turn_id)
+            .where(Turn.session_id == session_id, FeedbackItem.show_in_repeat.is_(True))
+            .order_by(FeedbackItem.created_at.desc())
+        ).first()
+        return row.sayable_version if row else None
+
+    def active_days_last_week(self) -> int:
+        since = naive_utcnow() - timedelta(days=7)
+        stamps = self.s.scalars(
+            select(DrillSession.started_at).where(DrillSession.started_at >= since)
+        ).all()
+        return len({stamp.date() for stamp in stamps})
+
+    def insert_turn(self, **fields: object) -> Turn:
+        row = Turn(**fields)
+        self.s.add(row)
+        self.s.commit()
+        self.s.refresh(row)
+        return row
+
+    def find_turn(self, turn_id: str) -> Turn | None:
+        return self.s.get(Turn, turn_id)
+
+    # feedback
+    def insert_feedback(self, rows: list[dict]) -> None:
+        if not rows:
+            return
+        self.s.add_all([FeedbackItem(**row) for row in rows])
+        self.s.commit()
+
+    def feedback_of_turn(self, turn_id: str) -> list[FeedbackItem]:
+        return list(
+            self.s.scalars(select(FeedbackItem).where(FeedbackItem.turn_id == turn_id)).all()
+        )
+
+    # chunk / weakness
+    def due_chunks(self, now: datetime | None = None) -> list[Chunk]:
+        now = now or naive_utcnow()
+        return list(self.s.scalars(select(Chunk).where(Chunk.due_at <= now)).all())
+
+    def upsert_chunk(self, **fields: object) -> None:
+        self.s.add(Chunk(**fields))
+        self.s.commit()
+
+    def bump_weakness(self, kind: str, key: str) -> None:
+        row = self.s.scalar(select(Weakness).where(Weakness.kind == kind, Weakness.key == key))
+        if row:
+            row.evidence_count += 1
+            row.last_seen = naive_utcnow()
+        else:
+            self.s.add(Weakness(kind=kind, key=key))
+        self.s.commit()
+
+    def list_weakness(self) -> list[Weakness]:
+        return list(self.s.scalars(select(Weakness).order_by(Weakness.evidence_count.desc())).all())
+
+    # level
+    def insert_level_event(self, **fields: object) -> None:
+        self.s.add(LevelEvent(**fields))
+        self.s.commit()
+
+    def level_history(self) -> list[LevelEvent]:
+        return list(self.s.scalars(select(LevelEvent).order_by(LevelEvent.created_at.desc())).all())
+
+    def get_user(self) -> User | None:
+        return self.s.get(User, "local")
+
+    def ensure_user(self) -> User:
+        """The app is single-user, so the row is created on first read. Without it every caller
+        invents its own fallback level and a fresh install reports D2 in settings but drills at D1."""
+        user = self.get_user()
+        if user is None:
+            user = User(id="local", profile={"goalNote": "", "vocabEstimate": 3000})
+            self.s.add(user)
+            self.s.commit()
+            self.s.refresh(user)
+        return user
+
+    def mark_onboarded(self, level: int) -> None:
+        user = self.ensure_user()
+        user.listening_level = level
+        user.speaking_level = max(1, level - 1)
+        user.onboarded_at = naive_utcnow()
+        self.s.commit()
+
+    def update_speaking_level(self, level: int) -> None:
+        user = self.ensure_user()
+        user.speaking_level = level
+        self.s.commit()
+
+    def update_listening_level(self, level: int) -> None:
+        """Listening drives the audio, so a manual move resets speaking to one step lower."""
+        user = self.ensure_user()
+        user.listening_level = level
+        user.speaking_level = max(1, level - 1)
+        self.s.commit()
+
+    def update_session_prompt(self, session_id: str, prompt_text: str) -> None:
+        session = self.find_session(session_id)
+        if session:
+            session.prompt_text = prompt_text
+            self.s.commit()
+
+    def bump_session_miss(self, session_id: str) -> int:
+        session = self.find_session(session_id)
+        if session is None:
+            return 0
+        session.misses += 1
+        self.s.commit()
+        return session.misses
+
+    def recent_retell_rates(self, limit: int = 2) -> list[float]:
+        """Share of successful retells in each of the last finished sessions, oldest first."""
+        sessions = self.s.scalars(
+            select(DrillSession)
+            .where(DrillSession.status == "completed")
+            .order_by(DrillSession.ended_at.desc())
+            .limit(limit)
+        ).all()
+        rates: list[float] = []
+        for session in reversed(sessions):
+            turns = self.s.scalars(select(Turn).where(Turn.session_id == session.id)).all()
+            retells = [
+                turn.retell_ok
+                for turn in turns
+                if turn.kind == "listen_retell" and turn.retell_ok is not None
+            ]
+            if retells:
+                rates.append(100.0 * sum(1 for ok in retells if ok) / len(retells))
+        return rates

@@ -1,0 +1,215 @@
+from app.adapters.types import ASRResult, Phoneme, SentenceAssessment, WordAssessment
+from app.db.repo import Repo
+from app.db.seed import seed_scenarios
+from app.domain.coach import FeedbackDraft
+from app.domain.drill import retell_ok
+from app.services.drill_service import DrillService
+from tests.helpers.wav import build_wav
+
+ASR_TEXT = "I think it is good."
+# The repeat turn goes through ffmpeg, so that test needs a real container, not arbitrary bytes.
+REAL_WAV = build_wav(16000, 0.2, 300)
+
+
+class FakeASR:
+    name, model = "fake-asr", "m"
+
+    def transcribe(self, audio, *, ext, hotwords=None):
+        return ASRResult(text=ASR_TEXT)
+
+
+class FakeAssessment:
+    name, model = "fake-soe", "m"
+
+    def assess_sentence(self, pcm, ref_text):
+        return SentenceAssessment(
+            overall=72,
+            words=[
+                WordAssessment(
+                    word="think",
+                    score=71,
+                    phonemes=[Phoneme(expected="th", actual="th", score=12)],
+                )
+            ],
+        )
+
+
+class FakeTTS:
+    name, model = "fake-tts", "m"
+
+    def speak(self, text, *, rate):
+        return b"fake-mp3", "audio/mpeg"
+
+
+class FakeLLM:
+    name, model = "fake-llm", "m"
+
+    def json(self, system, user, schema):
+        from app.domain.coach import FeedbackList
+
+        return FeedbackList(
+            items=[
+                FeedbackDraft(
+                    type="chunk",
+                    severity="blocking",
+                    span="good",
+                    sayable_version="I think it is fine.",
+                    reason_zh="更自然",
+                    level_tag="i+1",
+                ),
+                FeedbackDraft(
+                    type="grammar",
+                    severity="noticeable",
+                    span="it",
+                    sayable_version="I think it is good.",
+                    reason_zh="保持",
+                    level_tag="i",
+                ),
+            ]
+        )
+
+
+def build_service(db_session) -> DrillService:
+    seed_scenarios(db_session)
+    return DrillService(
+        Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=["nginx"]
+    )
+
+
+def test_fresh_install_drills_at_the_level_settings_reports(db_session):
+    """Before onboarding there is no user row yet; once it exists, every endpoint has to agree on it."""
+    service = build_service(db_session)
+    reported = service.settings_view()
+    session = service.start_session("dev.standup")
+    assert session.difficulty == reported["level"]
+    assert reported["onboarded"] is False
+
+
+def test_repeat_after_uses_the_server_side_target(db_session):
+    service = build_service(db_session)
+    session = service.start_session("dev.standup")
+    service.submit_turn(
+        session_id=session.id, kind="speak_answer", audio=b"fake-wav", ext="wav", duration_ms=6000
+    )
+    result = service.submit_turn(
+        session_id=session.id, kind="repeat_after", audio=REAL_WAV, ext="wav", duration_ms=6000
+    )
+    assert result["assessment"]["words"][0]["phonemes"][0]["score"] == 12
+    assert len(result["feedback"]) <= 2
+    assert result["feedback"][0]["type"] == "pronunciation"
+
+
+def test_speak_answer_skips_assessment(db_session):
+    service = build_service(db_session)
+    session = service.start_session("daily.greeting")
+    result = service.submit_turn(
+        session_id=session.id, kind="speak_answer", audio=b"fake-wav", ext="wav", duration_ms=6000
+    )
+    assert result["assessment"] is None
+
+
+def test_retell_ok_judges_content_words_only():
+    assert retell_ok(
+        "yesterday I worked on the login page and nothing is blocking me",
+        "What did you work on yesterday, and is anything blocking you?",
+    )
+    assert not retell_ok("I do not know", "What did you work on yesterday?")
+
+
+def test_two_misunderstandings_drop_the_session_level(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(3)
+    session = service.start_session("dev.standup")
+    assert session.difficulty == 3
+    # One tap is noise; two inside one session drops the level without waiting for the session to end.
+    service.report_misunderstood(session.id)
+    assert session.difficulty == 3
+    service.report_misunderstood(session.id)
+    assert session.difficulty == 2
+
+
+def test_llm_failure_still_saves_the_turn(db_session):
+    class BrokenLLM(FakeLLM):
+        def json(self, system, user, schema):
+            raise RuntimeError("boom")
+
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), BrokenLLM(), hotwords=[]
+    )
+    session = service.start_session("dev.standup")
+    result = service.submit_turn(
+        session_id=session.id, kind="speak_answer", audio=b"fake-wav", ext="wav", duration_ms=6000
+    )
+    assert result["analyzePending"] is True
+    assert result["transcript"] == ASR_TEXT
+
+
+class QuietAssessment(FakeAssessment):
+    """Every phone scores well, so no pronunciation item competes with the content check."""
+
+    def assess_sentence(self, pcm, ref_text):
+        return SentenceAssessment(
+            overall=90,
+            words=[
+                WordAssessment(
+                    word="think",
+                    score=90,
+                    phonemes=[Phoneme(expected="th", actual="th", score=90)],
+                )
+            ],
+        )
+
+
+class QuietLLM(FakeLLM):
+    """One noticeable item, so the repeat target exists without a blocking trigger."""
+
+    def json(self, system, user, schema):
+        from app.domain.coach import FeedbackList
+
+        return FeedbackList(
+            items=[
+                FeedbackDraft(
+                    type="chunk",
+                    severity="noticeable",
+                    span="good",
+                    sayable_version="I think it is fine.",
+                    reason_zh="更自然",
+                    level_tag="i+1",
+                )
+            ]
+        )
+
+
+def test_mismatched_repeat_does_not_store_a_chunk(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), FakeASR(), QuietAssessment(), FakeTTS(), QuietLLM(), hotwords=[]
+    )
+    session = service.start_session("dev.standup")
+    service.submit_turn(
+        session_id=session.id, kind="speak_answer", audio=b"fake-wav", ext="wav", duration_ms=6000
+    )
+    service.submit_turn(
+        session_id=session.id, kind="repeat_after", audio=REAL_WAV, ext="wav", duration_ms=6000
+    )
+    assert service.library()["due"] == []
+
+
+def test_repeat_that_says_the_target_stores_a_chunk(db_session):
+    class MatchingASR(FakeASR):
+        def transcribe(self, audio, *, ext, hotwords=None):
+            return ASRResult(text="I think it is fine.")
+
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), MatchingASR(), QuietAssessment(), FakeTTS(), QuietLLM(), hotwords=[]
+    )
+    session = service.start_session("dev.standup")
+    service.submit_turn(
+        session_id=session.id, kind="speak_answer", audio=b"fake-wav", ext="wav", duration_ms=6000
+    )
+    service.submit_turn(
+        session_id=session.id, kind="repeat_after", audio=REAL_WAV, ext="wav", duration_ms=6000
+    )
+    assert service.library()["due"][0]["textEn"] == "I think it is fine."

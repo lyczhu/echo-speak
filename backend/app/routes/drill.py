@@ -1,0 +1,104 @@
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from pydantic import BaseModel
+
+from app.deps import get_service
+from app.services.drill_service import DrillService
+
+router = APIRouter(prefix="/api")
+
+
+class SessionIn(BaseModel):
+    scenarioSlug: str = "daily.greeting"
+
+
+class ManualIn(BaseModel):
+    manual: str
+
+
+class LevelIn(BaseModel):
+    level: int
+    skipped: bool = False
+
+
+@router.post("/sessions")
+def create_session(body: SessionIn, service: DrillService = Depends(get_service)) -> dict:
+    try:
+        session = service.start_session(body.scenarioSlug)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {"sessionId": session.id, "difficulty": session.difficulty}
+
+
+@router.get("/sessions/{session_id}/next")
+def next_task(session_id: str, service: DrillService = Depends(get_service)) -> dict:
+    try:
+        return service.next_task(session_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.post("/turns")
+async def submit_turn(
+    audio: UploadFile = File(...),
+    session_id: str = Form(alias="sessionId"),
+    kind: str = Form(...),
+    duration_ms: int = Form(alias="durationMs"),
+    service: DrillService = Depends(get_service),
+) -> dict:
+    data = await audio.read()
+    ext = (audio.filename or "clip.webm").rsplit(".", 1)[-1].lower()
+    try:
+        return service.submit_turn(
+            session_id=session_id, kind=kind, audio=data, ext=ext, duration_ms=duration_ms
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/turns/{turn_id}/feedback")
+def feedback(turn_id: str, service: DrillService = Depends(get_service)) -> dict:
+    try:
+        return service.get_feedback(turn_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.patch("/sessions/{session_id}")
+def finish(session_id: str, service: DrillService = Depends(get_service)) -> dict:
+    return service.finish_session(session_id)
+
+
+@router.post("/sessions/{session_id}/misunderstood")
+def misunderstood(session_id: str, service: DrillService = Depends(get_service)) -> dict:
+    try:
+        return service.report_misunderstood(session_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.get("/library")
+def library(service: DrillService = Depends(get_service)) -> dict:
+    return service.library()
+
+
+@router.get("/settings")
+def settings_view(service: DrillService = Depends(get_service)) -> dict:
+    return service.settings_view()
+
+
+@router.patch("/settings")
+def adjust(body: ManualIn, service: DrillService = Depends(get_service)) -> dict:
+    return service.adjust_level(body.manual)
+
+
+@router.get("/tts")
+def tts_audio(
+    text: str, rate: float = 1.0, service: DrillService = Depends(get_service)
+) -> Response:
+    audio, mime = service.tts.speak(text, rate=rate)
+    return Response(content=audio, media_type=mime)
+
+
+@router.post("/onboard")
+def onboard(body: LevelIn, service: DrillService = Depends(get_service)) -> dict:
+    return service.complete_onboard(body.level, skipped=body.skipped)

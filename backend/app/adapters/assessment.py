@@ -70,7 +70,15 @@ def chunks(pcm: bytes, size: int = CHUNK_BYTES) -> list[bytes]:
 
 
 def normalize_soe(payload: dict) -> SentenceAssessment:
-    """Word scores are 0-100 while phone scores and top-level accuracy are 0-1."""
+    """Word scores are 0-100 everywhere; phone scores and the top-level accuracy are 0-1 in word
+    mode but already 0-100 in sentence mode, so anything at or below 1 is treated as a fraction."""
+
+    def pct(value: object) -> float | None:
+        if value is None:
+            return None
+        number = float(value)
+        return round(number * 100) if number <= 1 else round(number)
+
     result = payload.get("result") or {}
     words = []
     for node in result.get("Words") or []:
@@ -78,7 +86,7 @@ def normalize_soe(payload: dict) -> SentenceAssessment:
             Phoneme(
                 expected=(phone.get("ReferencePhone") or "").strip(),
                 actual=(phone.get("Phone") or "").strip(),
-                score=round(float(phone.get("PronAccuracy") or 0) * 100),
+                score=pct(phone.get("PronAccuracy") or 0),
             )
             for phone in node.get("PhoneInfos") or []
         ]
@@ -89,9 +97,6 @@ def normalize_soe(payload: dict) -> SentenceAssessment:
                 phonemes=phonemes,
             )
         )
-
-    def pct(value: object) -> float | None:
-        return None if value is None else round(float(value) * 100)
 
     return SentenceAssessment(
         overall=float(result.get("SuggestedScore") or 0),
@@ -108,7 +113,9 @@ def _assess_once(pcm: bytes, ref_text: str) -> dict:
         secret_key=settings.require("tencent_secret_key"),
         app_id=settings.require("tencent_app_id"),
         ref_text=ref_text,
-        eval_mode=4,
+        # Sentence mode: word mode (4) drops the stream when ref_text has more than one word,
+        # and the repeat turn is always a whole sentence.
+        eval_mode=1,
     )
     ws = websocket.create_connection(url, timeout=TIMEOUT_SECONDS)
     try:
@@ -133,6 +140,9 @@ def _assess_once(pcm: bytes, ref_text: str) -> dict:
         raise to_provider_error(
             "tencent-soe", {"code": "timeout", "message": "no final result in 30 s"}
         ) from exc
+    except (websocket.WebSocketException, OSError) as exc:
+        # The service drops the socket on unusable input (an over-long clip, a bad ref_text).
+        raise ProviderError("tencent-soe", "socket", True, str(exc)[:200]) from exc
     finally:
         ws.close()
 

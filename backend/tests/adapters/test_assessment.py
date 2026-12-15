@@ -45,3 +45,23 @@ def test_maps_two_score_scales_onto_one_shape():
     assert result.words[0].phonemes[0].expected == "th"
     assert result.words[0].phonemes[0].actual == "s"
     assert result.words[0].phonemes[0].score == 11
+
+
+def test_sentence_mode_scores_are_already_percent():
+    result = normalize_soe(
+        {
+            "result": {
+                "SuggestedScore": 70.9,
+                "PronAccuracy": 72.1,
+                "Words": [
+                    {
+                        "Word": "Yesterday",
+                        "PronAccuracy": 89.4,
+                        "PhoneInfos": [{"Phone": "y", "ReferencePhone": "", "PronAccuracy": 95.1}],
+                    }
+                ],
+            }
+        }
+    )
+    assert result.accuracy == 72
+    assert result.words[0].phonemes[0].score == 95

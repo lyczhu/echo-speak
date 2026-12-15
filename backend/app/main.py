@@ -5,9 +5,11 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Scope
 
+from app.routes.drill import router as drill_router
 from app.settings import settings
 
 app = FastAPI(title="echo-speak")
+app.include_router(drill_router)
 
 # Vite writes the SPA build to frontend/dist, which lives two levels above app/main.py.
 # Serving it here keeps production to a single uvicorn process.
@@ -42,6 +44,13 @@ class SPAStaticFiles(StaticFiles):
 @app.get("/api/health")
 def health() -> dict[str, bool]:
     return {"ok": True}
+
+
+# StaticFiles refuses to mount a directory that does not exist yet, so the audio folder has to
+# be created before the app is imported on a fresh checkout.
+AUDIO_DIR = settings.data_dir / "audio"
+AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/api/audio", StaticFiles(directory=AUDIO_DIR), name="audio")
 
 
 if DIST.is_dir():
