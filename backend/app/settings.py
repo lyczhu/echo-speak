@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     asr_hotword_weight: int = 50
 
     llm_base_url: str = "https://api.deepseek.com"
-    llm_model: str = "deepseek-chat"
+    llm_model: str = "deepseek-flash"
 
     def require(self, name: str) -> str:
         """Fail at the call site, not at import time: a missing key for an unused
