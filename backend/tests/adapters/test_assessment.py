@@ -1,0 +1,47 @@
+from app.adapters.assessment import chunks, normalize_soe, signed_url
+
+
+def test_signature_matches_the_reference_vector():
+    url = signed_url(
+        secret_id="AKIDtest",
+        secret_key="test-key",
+        app_id="1300000000",
+        ref_text="think",
+        eval_mode=4,
+        timestamp=1700000000,
+        nonce=123456,
+        voice_id="abc123",
+    )
+    assert url.startswith("wss://soe.cloud.tencent.com/soe/api/1300000000?")
+    assert "signature=lsHs0CkPisbkBf1Hj0ZwbnYw%2FPU%3D" in url
+
+
+def test_splits_pcm_into_40ms_frames():
+    assert [len(c) for c in chunks(b"\x00" * 3000, 1280)] == [1280, 1280, 440]
+
+
+def test_maps_two_score_scales_onto_one_shape():
+    result = normalize_soe(
+        {
+            "result": {
+                "SuggestedScore": 80,
+                "PronAccuracy": 0.62,
+                "Words": [
+                    {
+                        "Word": "Think",
+                        "PronAccuracy": 67.6,
+                        "PhoneInfos": [
+                            {"Phone": "s", "ReferencePhone": "th", "PronAccuracy": 0.11},
+                            {"Phone": "ih", "ReferencePhone": "ih", "PronAccuracy": 0.92},
+                        ],
+                    }
+                ],
+            }
+        }
+    )
+    assert result.overall == 80
+    assert result.accuracy == 62
+    assert result.words[0].word == "think"
+    assert result.words[0].phonemes[0].expected == "th"
+    assert result.words[0].phonemes[0].actual == "s"
+    assert result.words[0].phonemes[0].score == 11

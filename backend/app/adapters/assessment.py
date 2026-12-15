@@ -1,0 +1,145 @@
+import base64
+import hashlib
+import hmac
+import json
+import random
+import time
+import urllib.parse
+import uuid
+
+import websocket
+
+from app.adapters.errors import ProviderError, to_provider_error
+from app.adapters.types import Phoneme, SentenceAssessment, WordAssessment
+from app.settings import settings
+
+HOST = "soe.cloud.tencent.com"
+PATH = "/soe/api"
+ENGINE_EN = "16k_en"
+REC_MODE_STREAM = 0
+VOICE_FORMAT_PCM = 0
+# 40 ms packets: 1280 bytes of 16 kHz / 16-bit mono. The service also keeps waiting for audio
+# until a text frame declares the stream over, so both the chunk size and the end marker matter.
+CHUNK_BYTES = 1280
+CHUNK_SECONDS = 0.04
+END_MARKER = '{"type": "end"}'
+# 1.0 is the most lenient age band and keeps mispronounced words above the pass line.
+SCORE_COEFF = 3.5
+TIMEOUT_SECONDS = 30
+
+
+def signed_url(
+    *,
+    secret_id: str,
+    secret_key: str,
+    app_id: str,
+    ref_text: str,
+    eval_mode: int,
+    rec_mode: int = REC_MODE_STREAM,
+    timestamp: int | None = None,
+    nonce: int | None = None,
+    voice_id: str | None = None,
+) -> str:
+    ts = timestamp or int(time.time())
+    params: dict[str, str | int] = {
+        "secretid": secret_id,
+        "timestamp": ts,
+        "expired": ts + 3600,
+        "nonce": nonce or random.randint(1, 10**9 - 1),
+        "server_engine_type": ENGINE_EN,
+        "voice_id": voice_id or uuid.uuid4().hex,
+        "voice_format": VOICE_FORMAT_PCM,
+        "eval_mode": eval_mode,
+        "rec_mode": rec_mode,
+        "text_mode": 0,
+        "ref_text": ref_text,
+        "score_coeff": SCORE_COEFF,
+    }
+    # The signature covers path plus the sorted query left raw; only the outgoing URL is
+    # encoded. Leaving '+' and '=' literal in the signature causes intermittent auth errors.
+    origin = f"{HOST}{PATH}/{app_id}?" + "&".join(f"{k}={params[k]}" for k in sorted(params))
+    params["signature"] = base64.b64encode(
+        hmac.new(secret_key.encode(), origin.encode(), hashlib.sha1).digest()
+    ).decode()
+    query = "&".join(f"{k}={urllib.parse.quote(str(v), safe='')}" for k, v in params.items())
+    return f"wss://{HOST}{PATH}/{app_id}?{query}"
+
+
+def chunks(pcm: bytes, size: int = CHUNK_BYTES) -> list[bytes]:
+    return [pcm[at : at + size] for at in range(0, len(pcm), size)]
+
+
+def normalize_soe(payload: dict) -> SentenceAssessment:
+    """Word scores are 0-100 while phone scores and top-level accuracy are 0-1."""
+    result = payload.get("result") or {}
+    words = []
+    for node in result.get("Words") or []:
+        phonemes = [
+            Phoneme(
+                expected=(phone.get("ReferencePhone") or "").strip(),
+                actual=(phone.get("Phone") or "").strip(),
+                score=round(float(phone.get("PronAccuracy") or 0) * 100),
+            )
+            for phone in node.get("PhoneInfos") or []
+        ]
+        words.append(
+            WordAssessment(
+                word=(node.get("Word") or "").strip().lower(),
+                score=float(node.get("PronAccuracy") or 0),
+                phonemes=phonemes,
+            )
+        )
+
+    def pct(value: object) -> float | None:
+        return None if value is None else round(float(value) * 100)
+
+    return SentenceAssessment(
+        overall=float(result.get("SuggestedScore") or 0),
+        accuracy=pct(result.get("PronAccuracy")),
+        fluency=pct(result.get("PronFluency")),
+        completeness=pct(result.get("PronCompletion")),
+        words=words,
+    )
+
+
+def _assess_once(pcm: bytes, ref_text: str) -> dict:
+    url = signed_url(
+        secret_id=settings.require("tencent_secret_id"),
+        secret_key=settings.require("tencent_secret_key"),
+        app_id=settings.require("tencent_app_id"),
+        ref_text=ref_text,
+        eval_mode=4,
+    )
+    ws = websocket.create_connection(url, timeout=TIMEOUT_SECONDS)
+    try:
+        for frame in chunks(pcm):
+            ws.send_binary(frame)
+            time.sleep(CHUNK_SECONDS)
+        ws.send(END_MARKER)
+        while True:
+            raw = ws.recv()
+            if not raw:
+                raise ProviderError(
+                    "tencent-soe", "closed", False, "connection closed before a final result"
+                )
+            payload = json.loads(raw)
+            if payload.get("code"):
+                raise to_provider_error(
+                    "tencent-soe", {"code": payload["code"], "message": payload.get("message")}
+                )
+            if payload.get("final") == 1:
+                return payload
+    except websocket.WebSocketTimeoutException as exc:
+        raise to_provider_error(
+            "tencent-soe", {"code": "timeout", "message": "no final result in 30 s"}
+        ) from exc
+    finally:
+        ws.close()
+
+
+class SoeAssessment:
+    name = "tencent-soe"
+    model = ENGINE_EN
+
+    def assess_sentence(self, pcm: bytes, ref_text: str) -> SentenceAssessment:
+        return normalize_soe(_assess_once(pcm, ref_text))
