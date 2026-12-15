@@ -1,0 +1,174 @@
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, func
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class TimestampMixin:
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class OwnedMixin(TimestampMixin):
+    # Single-user now; the column exists so multi-user later does not need a migration.
+    user_id: Mapped[str] = mapped_column(String, default="local", nullable=False)
+
+
+class User(TimestampMixin, Base):
+    __tablename__ = "user"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)  # always 'local'
+    profile: Mapped[dict] = mapped_column(JSON, default=dict)
+    listening_level: Mapped[int] = mapped_column(Integer, default=2)
+    speaking_level: Mapped[int] = mapped_column(Integer, default=2)
+    onboarded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class Material(OwnedMixin, Base):
+    __tablename__ = "material"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    kind: Mapped[str] = mapped_column(String)  # email / diagram / text / scenario_pack
+    title: Mapped[str] = mapped_column(String)
+    raw_text: Mapped[str | None] = mapped_column(String, nullable=True)
+    file_path: Mapped[str | None] = mapped_column(String, nullable=True)
+    parsed: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    parse_source: Mapped[str | None] = mapped_column(String, nullable=True)
+
+
+class Scenario(OwnedMixin, Base):
+    __tablename__ = "scenario"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    slug: Mapped[str] = mapped_column(String, unique=True)
+    domain: Mapped[str] = mapped_column(String)  # daily / dev / client / job
+    role_prompt: Mapped[str] = mapped_column(String)
+    goal: Mapped[str] = mapped_column(String)
+    chunk_seeds: Mapped[list] = mapped_column(JSON, default=list)
+    prompts: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class Session(OwnedMixin, Base):
+    __tablename__ = "session"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    # material_drill / scenario / diagram_explain / conversation
+    type: Mapped[str] = mapped_column(String)
+    material_id: Mapped[str | None] = mapped_column(ForeignKey("material.id"), nullable=True)
+    scenario_id: Mapped[str | None] = mapped_column(ForeignKey("scenario.id"), nullable=True)
+    difficulty: Mapped[int] = mapped_column(Integer)
+    # "I don't understand" taps in this session; two of them drop the level immediately.
+    misses: Mapped[int] = mapped_column(Integer, default=0)
+    # The sentence this session was actually built on; retelling is judged against it.
+    prompt_text: Mapped[str | None] = mapped_column(String, nullable=True)
+    status: Mapped[str] = mapped_column(String, default="active")
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class Turn(OwnedMixin, Base):
+    __tablename__ = "turn"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    session_id: Mapped[str] = mapped_column(ForeignKey("session.id"), index=True)
+    index: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String)  # listen_retell / speak_answer / repeat_after
+    audio_path: Mapped[str | None] = mapped_column(String, nullable=True)
+    audio_mime: Mapped[str | None] = mapped_column(String, nullable=True)
+    audio_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    transcript: Mapped[str | None] = mapped_column(String, nullable=True)
+    transcript_edited: Mapped[bool] = mapped_column(Boolean, default=False)
+    target_text: Mapped[str | None] = mapped_column(String, nullable=True)
+    retell_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    assessment: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    analyze_pending: Mapped[bool] = mapped_column(Boolean, default=False)
+    tts_audio_path: Mapped[str | None] = mapped_column(String, nullable=True)
+
+
+class FeedbackItem(OwnedMixin, Base):
+    __tablename__ = "feedback_item"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    turn_id: Mapped[str] = mapped_column(ForeignKey("turn.id"), index=True)
+    type: Mapped[str] = mapped_column(String)  # pronunciation / grammar / chunk / fluency
+    severity: Mapped[str] = mapped_column(String)  # blocking / noticeable / polish
+    span: Mapped[str | None] = mapped_column(String, nullable=True)
+    sayable_version: Mapped[str] = mapped_column(String)
+    advanced_version: Mapped[str | None] = mapped_column(String, nullable=True)
+    reason_zh: Mapped[str] = mapped_column(String)
+    level_tag: Mapped[str] = mapped_column(String)  # i / i+1 / i+2
+    show_in_repeat: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class Chunk(OwnedMixin, Base):
+    __tablename__ = "chunk"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    text_en: Mapped[str] = mapped_column(String)
+    intent_zh: Mapped[str] = mapped_column(String)
+    scenario_slug: Mapped[str | None] = mapped_column(String, nullable=True)
+    source_turn_id: Mapped[str | None] = mapped_column(ForeignKey("turn.id"), nullable=True)
+    # SM-2 state: ef stored in thousandths so comparisons stay exact on SQLite.
+    ef: Mapped[int] = mapped_column(Integer, default=250)
+    interval: Mapped[int] = mapped_column(Integer, default=0)
+    reps: Mapped[int] = mapped_column(Integer, default=0)
+    lapses: Mapped[int] = mapped_column(Integer, default=0)
+    due_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class Weakness(OwnedMixin, Base):
+    __tablename__ = "weakness"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    kind: Mapped[str] = mapped_column(String)  # phoneme / grammar_pattern / missing_chunk
+    key: Mapped[str] = mapped_column(String)
+    evidence_count: Mapped[int] = mapped_column(Integer, default=1)
+    first_seen: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    last_seen: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    ef: Mapped[int] = mapped_column(Integer, default=250)
+    interval: Mapped[int] = mapped_column(Integer, default=0)
+    due_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class Rubric(OwnedMixin, Base):
+    __tablename__ = "rubric"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    material_id: Mapped[str] = mapped_column(ForeignKey("material.id"))
+    level: Mapped[str] = mapped_column(String)  # L1 / L2 / L3
+    item_key: Mapped[str] = mapped_column(String)
+    expectation: Mapped[str] = mapped_column(String)
+
+
+class LevelEvent(OwnedMixin, Base):
+    __tablename__ = "level_event"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    dimension: Mapped[str] = mapped_column(String)  # listening / speaking
+    from_level: Mapped[int] = mapped_column(Integer)
+    to_level: Mapped[int] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(String)  # self_select / auto / manual
+    reason: Mapped[str] = mapped_column(String)  # auto_up / auto_down / in_session / skipped
+    session_id: Mapped[str | None] = mapped_column(String, nullable=True)
+
+
+class ProviderLog(OwnedMixin, Base):
+    __tablename__ = "provider_log"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    provider: Mapped[str] = mapped_column(String)
+    model: Mapped[str] = mapped_column(String)
+    input_units: Mapped[int] = mapped_column(Integer, default=0)
+    cost_estimate: Mapped[int] = mapped_column(Integer, default=0)  # micro-units
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    prompt_version: Mapped[str | None] = mapped_column(String, nullable=True)
