@@ -63,8 +63,16 @@ def test_every_scenario_has_three_prompts_per_level(db_session):
 
 def test_pick_prompt_rotates_and_fills_slots():
     prompts = [
-        {"level": 1, "template": "What did you do {when}?", "slots": {"when": ["yesterday", "today"]}},
-        {"level": 1, "template": "{when}, what kept you busy?", "slots": {"when": ["yesterday", "today"]}},
+        {
+            "level": 1,
+            "template": "What did you do {when}?",
+            "slots": {"when": ["yesterday", "today"]},
+        },
+        {
+            "level": 1,
+            "template": "{when}, what kept you busy?",
+            "slots": {"when": ["yesterday", "today"]},
+        },
     ]
     first, _ = pick_prompt(prompts, level=1, session_index=0)
     second, _ = pick_prompt(prompts, level=1, session_index=1)

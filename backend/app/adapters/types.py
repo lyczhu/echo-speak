@@ -36,7 +36,9 @@ class ASRResult(BaseModel):
 
 
 class ASRProvider(Protocol):
-    def transcribe(self, audio: bytes, *, ext: str, hotwords: list[str] | None = None) -> ASRResult: ...
+    def transcribe(
+        self, audio: bytes, *, ext: str, hotwords: list[str] | None = None
+    ) -> ASRResult: ...
 
 
 class AssessmentProvider(Protocol):
