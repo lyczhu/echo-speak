@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -9,6 +9,11 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 def new_id() -> str:
     return str(uuid.uuid4())
+
+
+def naive_utcnow() -> datetime:
+    """Naive UTC, matching what the DateTime columns store: SQLite keeps no timezone."""
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 class Base(DeclarativeBase):
@@ -72,7 +77,7 @@ class Session(OwnedMixin, Base):
     # The sentence this session was actually built on; retelling is judged against it.
     prompt_text: Mapped[str | None] = mapped_column(String, nullable=True)
     status: Mapped[str] = mapped_column(String, default="active")
-    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=naive_utcnow)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
@@ -123,7 +128,7 @@ class Chunk(OwnedMixin, Base):
     interval: Mapped[int] = mapped_column(Integer, default=0)
     reps: Mapped[int] = mapped_column(Integer, default=0)
     lapses: Mapped[int] = mapped_column(Integer, default=0)
-    due_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    due_at: Mapped[datetime] = mapped_column(DateTime, default=naive_utcnow)
 
 
 class Weakness(OwnedMixin, Base):
@@ -133,11 +138,11 @@ class Weakness(OwnedMixin, Base):
     kind: Mapped[str] = mapped_column(String)  # phoneme / grammar_pattern / missing_chunk
     key: Mapped[str] = mapped_column(String)
     evidence_count: Mapped[int] = mapped_column(Integer, default=1)
-    first_seen: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    last_seen: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    first_seen: Mapped[datetime] = mapped_column(DateTime, default=naive_utcnow)
+    last_seen: Mapped[datetime] = mapped_column(DateTime, default=naive_utcnow)
     ef: Mapped[int] = mapped_column(Integer, default=250)
     interval: Mapped[int] = mapped_column(Integer, default=0)
-    due_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    due_at: Mapped[datetime] = mapped_column(DateTime, default=naive_utcnow)
 
 
 class Rubric(OwnedMixin, Base):
