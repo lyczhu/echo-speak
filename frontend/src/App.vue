@@ -1,26 +1,20 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { useRoute } from 'vue-router'
 
-// Temporary microphone probe: confirms the HTTPS dev server grants getUserMedia on a phone.
-const status = ref('not requested')
-
-async function askMic() {
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-    stream.getTracks().forEach((track) => track.stop())
-    status.value = 'microphone granted'
-  } catch (err) {
-    status.value = `microphone failed: ${(err as Error).message}`
-  }
-}
+// The drill page owns the bottom of the screen: its record button sits exactly where the tabs
+// would be, so the bar steps aside there.
+const route = useRoute()
+const showTabs = () => !route.path.startsWith('/drill')
 </script>
 
 <template>
-  <main class="shell">
-    <h1>Echo Speak</h1>
-    <p class="hint">Frontend scaffold. Views and routing land with the drill loop.</p>
-    <button class="probe" type="button" @click="askMic">Test microphone</button>
-    <p class="hint">{{ status }}</p>
+  <main class="shell" :class="{ tabs: showTabs() }">
+    <RouterView />
+    <nav v-if="showTabs()" class="bar">
+      <RouterLink to="/">今日</RouterLink>
+      <RouterLink to="/library">语料</RouterLink>
+      <RouterLink to="/settings">设置</RouterLink>
+    </nav>
   </main>
 </template>
 
@@ -29,28 +23,37 @@ async function askMic() {
   max-width: 560px;
   margin: 0 auto;
   min-height: 100dvh;
-  padding: calc(var(--space-4) + var(--safe-top)) var(--space-4)
-    calc(var(--space-4) + var(--safe-bottom));
+  padding: calc(var(--space-4) + var(--safe-top)) var(--space-4) var(--space-4);
 }
 
-h1 {
-  margin: 0 0 var(--space-2);
-  font-size: var(--font-title);
+.shell.tabs {
+  padding-bottom: calc(76px + var(--safe-bottom));
 }
 
-.hint {
-  margin: 0;
+.bar {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  max-width: 560px;
+  margin: 0 auto;
+  padding-bottom: var(--safe-bottom);
+  background: var(--c-surface);
+  border-top: 1px solid var(--c-border);
+}
+
+.bar a {
+  flex: 1;
+  display: grid;
+  min-height: var(--tap);
+  place-items: center;
   color: var(--c-muted);
   font-size: var(--font-small);
+  text-decoration: none;
 }
 
-.probe {
-  min-height: var(--tap);
-  margin: var(--space-4) 0 var(--space-2);
-  padding: 0 var(--space-4);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius);
-  background: var(--c-surface);
-  font: inherit;
+.bar a.router-link-active {
+  color: var(--c-primary);
 }
 </style>
