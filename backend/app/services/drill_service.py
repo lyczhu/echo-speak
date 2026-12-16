@@ -77,7 +77,10 @@ class DrillService:
                     "promptText": prompt_text,
                     "hintZh": "再说一句，换种说法",
                 }
-            task["hintZh"] = hint_zh or task["hintZh"]
+            # The scene hint tells the learner what to answer, which only applies once the
+            # listening turn is done; that turn keeps its own instruction to retell what was heard.
+            if task["kind"] != "listen_retell":
+                task["hintZh"] = hint_zh or task["hintZh"]
             self.repo.update_session_prompt(session_id, reference)
         audio, mime = self.tts.speak(task["promptText"], rate=SPEED_BY_LEVEL[session.difficulty])
         path, _ = store_audio(audio, "mp3")
@@ -235,6 +238,10 @@ class DrillService:
         return {
             "turnId": turn.id,
             "transcript": asr_result.text,
+            # The listening turn hides the sentence while it plays, so the client needs it back to
+            # show what was said once the learner has retold.
+            "targetText": target_text,
+            "retellOk": retell,
             "assessment": assessment.model_dump() if assessment else None,
             "analyzePending": pending,
             "feedback": [

@@ -148,6 +148,54 @@ def test_speak_answer_skips_assessment(db_session):
     assert result["assessment"] is None
 
 
+class EchoASR(FakeASR):
+    """Repeats a fixed line, which is how a learner who understood the audio would retell it."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def transcribe(self, audio, *, ext, hotwords=None):
+        return ASRResult(text=self.text)
+
+
+def test_listening_turn_keeps_its_own_instruction(db_session):
+    service = build_service(db_session)
+    session = service.start_session("daily.greeting")
+    task = service.next_task(session.id)
+    assert task["kind"] == "listen_retell"
+    # The scene hint tells the learner what to answer, which is the next turn's job; showing it
+    # here would describe a reply before the audio has been understood.
+    assert task["hintZh"] == "先听，然后用一句话复述"
+
+
+def test_listening_turn_reports_the_sentence_and_the_retell_verdict(db_session):
+    service = build_service(db_session)
+    session = service.start_session("daily.greeting")
+    task = service.next_task(session.id)
+
+    # Same sentence back: the retell is judged correct and the client can reveal the original.
+    caught = DrillService(
+        Repo(db_session),
+        EchoASR(task["promptText"]),
+        FakeAssessment(),
+        FakeTTS(),
+        FakeLLM(),
+        hotwords=[],
+    )
+    result = caught.submit_turn(
+        session_id=session.id, kind="listen_retell", audio=b"fake-wav", ext="wav", duration_ms=6000
+    )
+    assert result["targetText"] == task["promptText"]
+    assert result["retellOk"] is True
+
+    # A different sentence misses, but the original still comes back so the learner can compare.
+    missed = service.submit_turn(
+        session_id=session.id, kind="listen_retell", audio=b"fake-wav", ext="wav", duration_ms=6000
+    )
+    assert missed["targetText"] == task["promptText"]
+    assert missed["retellOk"] is False
+
+
 def test_retell_ok_judges_content_words_only():
     assert retell_ok(
         "yesterday I worked on the login page and nothing is blocking me",

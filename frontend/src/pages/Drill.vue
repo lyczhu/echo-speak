@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import FeedbackCard from '../components/FeedbackCard.vue'
 import RecordButton from '../components/RecordButton.vue'
 import { api } from '../lib/api'
+import { retellVerdict, showsPrompt } from '../lib/turn'
 
 type Task = {
   kind: 'listen_retell' | 'speak_answer' | 'repeat_after'
@@ -24,6 +25,9 @@ type FeedbackItem = {
 type TurnResult = {
   turnId: string
   transcript: string
+  // Only a listening turn reports what was played and whether the retell caught it.
+  targetText?: string | null
+  retellOk?: boolean | null
   analyzePending: boolean
   feedback: FeedbackItem[]
 }
@@ -39,6 +43,8 @@ const task = ref<Task>()
 const result = ref<TurnResult>()
 const busy = ref(false)
 const failure = ref('')
+
+const showsTaskPrompt = computed(() => !task.value || showsPrompt(task.value.kind))
 
 function readQueue(): string[] {
   try {
@@ -129,11 +135,12 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
     <p v-if="failure" class="failure">{{ failure }}</p>
 
     <template v-if="task">
-      <h2>{{ task.promptText }}</h2>
+      <p v-if="!showsTaskPrompt && !result" class="listen-hint">{{ task.hintZh }}</p>
+      <h2 v-if="showsTaskPrompt">{{ task.promptText }}</h2>
       <audio v-if="task.aiAudioUrl" :src="task.aiAudioUrl" controls preload="auto" />
-      <p class="hint">{{ task.hintZh }}</p>
+      <p v-if="showsTaskPrompt" class="hint">{{ task.hintZh }}</p>
       <button
-        v-if="task.kind === 'listen_retell'"
+        v-if="task.kind === 'listen_retell' && !result"
         class="ghost"
         type="button"
         :disabled="busy"
@@ -150,7 +157,15 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
       <p v-if="result.analyzePending" class="pending">
         本次只保存了录音，反馈稍后重算，可以继续下一句。
       </p>
-      <FeedbackCard v-for="(item, index) in result.feedback" :key="index" :item="item" />
+      <template v-if="task?.kind === 'listen_retell'">
+        <p class="verdict" :class="{ hit: result.retellOk }">
+          {{ retellVerdict(Boolean(result.retellOk)) }}
+        </p>
+        <p v-if="result.targetText" class="origin">原文：{{ result.targetText }}</p>
+      </template>
+      <template v-else>
+        <FeedbackCard v-for="(item, index) in result.feedback" :key="index" :item="item" />
+      </template>
       <button
         v-if="task?.kind === 'repeat_after'"
         class="primary"
@@ -208,11 +223,36 @@ audio {
   font-size: var(--font-small);
 }
 
+.listen-hint {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: var(--font-title);
+  line-height: 1.35;
+}
+
 .said {
   margin: 0;
   padding: var(--space-3);
   border-radius: var(--radius);
   background: var(--c-surface);
+}
+
+.verdict {
+  margin: 0;
+  color: var(--c-danger);
+  font-size: var(--font-small);
+}
+
+.verdict.hit {
+  color: var(--c-primary);
+}
+
+.origin {
+  margin: 0;
+  padding: var(--space-3);
+  border-left: 3px solid var(--c-border);
+  color: var(--c-muted);
+  font-size: var(--font-body);
 }
 
 .pending {
