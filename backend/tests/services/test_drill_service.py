@@ -85,6 +85,44 @@ def test_fresh_install_drills_at_the_level_settings_reports(db_session):
     assert reported["onboarded"] is False
 
 
+class FragmentLLM(FakeLLM):
+    """A blocking item whose sayable_version is a fragment, which is what the coach does when it
+    only names the broken word instead of rewriting the sentence."""
+
+    def json(self, system, user, schema):
+        from app.domain.coach import FeedbackList
+
+        return FeedbackList(
+            items=[
+                FeedbackDraft(
+                    type="grammar",
+                    severity="blocking",
+                    span="do",
+                    sayable_version="I did",
+                    reason_zh="时态",
+                    level_tag="i",
+                )
+            ]
+        )
+
+
+def test_fragment_feedback_is_never_the_repeat_target(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), FragmentLLM(), hotwords=[]
+    )
+    session = service.start_session("dev.standup")
+    result = service.submit_turn(
+        session_id=session.id, kind="speak_answer", audio=b"fake-wav", ext="wav", duration_ms=6000
+    )
+    assert result["feedback"][0]["sayableVersion"] == "I did"
+    # The learner still sees the item, but a fragment can never become what the repeat turn asks
+    # them to say.
+    assert service.repo.repeat_target(session.id) is None
+    rows = service.repo.feedback_of_turn(result["turnId"])
+    assert [row.show_in_repeat for row in rows] == [False]
+
+
 def test_repeat_after_uses_the_server_side_target(db_session):
     service = build_service(db_session)
     session = service.start_session("dev.standup")

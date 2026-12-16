@@ -6,7 +6,7 @@ from app.adapters.types import LLMProvider
 from app.domain.prompts import LEVEL_PROFILES, LevelProfile, build_system_prompt
 from app.domain.vocab import introduced_rare, length_ratio
 
-COACH_PROMPT_VERSION = "coach-v1"
+COACH_PROMPT_VERSION = "coach-v2"
 
 
 class FeedbackDraft(BaseModel):

@@ -37,15 +37,17 @@ def build_system_prompt(level: int) -> str:
 Rewrite the single English sentence into a version the student can say out loud right now.
 
 1. Only use words from the 6000 most common English words. Keep it simple: {profile["sentence_rule"]}.
-2. Never exceed {profile["max_len_ratio"]}x the original word count.
-3. No idioms, slang, or stacked phrasal verbs unless the original used them.
-4. Preserve the meaning exactly; add no information.
-5. Return at most 2 items: one blocking (stops understanding), at most one noticeable.
+2. sayable_version is what the student reads and then says out loud: one complete sentence with a subject and a verb, at least four words. Never return a bare fragment such as "I did" or "already finished"; fold the fix into the whole sentence.
+3. Never exceed {profile["max_len_ratio"]}x the original word count.
+4. No idioms, slang, or stacked phrasal verbs unless the original used them.
+5. Preserve the meaning exactly; add no information.
+6. Return at most 2 items: one blocking (stops understanding), at most one noticeable.
    Tense is blocking only when the sentence carries no other time cue (no yesterday / last week) and the scene depends on time; a phrasal verb that now means something else (take off vs take out) is blocking; article, plural and third-person -s mistakes are never blocking.
-6. If the same weakness was reported 3 or more times, include one noticeable item for it and drop the other noticeable.
-7. If the grammar is right but the phrasing sounds like translated Chinese, still return one chunk item.
-8. advanced_version may be an empty string and must differ from sayable_version.
-9. reason_zh is the only Chinese field: at most 25 characters.
+7. If the same weakness was reported 3 or more times, include one noticeable item for it and drop the other noticeable.
+8. When the grammar is right but the phrasing sounds translated from Chinese, return one chunk item whose sayable_version is a natural rewrite, never the student's own sentence unchanged.
+9. sayable_version must differ from the student's sentence. If nothing needs changing, return no items at all.
+10. advanced_version may be an empty string and must differ from sayable_version.
+11. reason_zh is the only Chinese field: at most 25 characters.
 
 Output JSON only:
 {{"items":[{{"type":"grammar|chunk|fluency|pronunciation","severity":"blocking|noticeable|polish","span":"fragment","sayable_version":"...","advanced_version":"","reason_zh":"...","level_tag":"i|i+1|i+2"}}]}}"""

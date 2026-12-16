@@ -14,6 +14,7 @@ from app.db.models import (
     naive_utcnow,
 )
 from app.db.models import Session as DrillSession
+from app.domain.drill import can_be_repeat_target
 from app.domain.weakness import WeaknessKind
 
 
@@ -71,14 +72,21 @@ class Repo:
         return int(self.s.scalar(statement) or 0)
 
     def repeat_target(self, session_id: str) -> str | None:
-        """The repeat turn must say the same sentence the feedback proposed, never one the client sends."""
-        row = self.s.scalars(
+        """The repeat turn must say the same sentence the feedback proposed, never one the client sends.
+
+        Rows written before the target check existed may carry a fragment, so the filter runs on
+        read as well.
+        """
+        rows = self.s.scalars(
             select(FeedbackItem)
             .join(Turn, Turn.id == FeedbackItem.turn_id)
             .where(Turn.session_id == session_id, FeedbackItem.show_in_repeat.is_(True))
             .order_by(FeedbackItem.created_at.desc())
-        ).first()
-        return row.sayable_version if row else None
+        ).all()
+        return next(
+            (row.sayable_version for row in rows if can_be_repeat_target(row.sayable_version)),
+            None,
+        )
 
     def active_days_last_week(self) -> int:
         since = naive_utcnow() - timedelta(days=7)

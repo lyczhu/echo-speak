@@ -105,20 +105,36 @@ def _stem(word: str) -> str:
     return word
 
 
+def content_words(text: str) -> set[str]:
+    return {_stem(word) for word in re.findall(r"[a-z']+", text.lower()) if word not in STOPWORDS}
+
+
+# The repeat turn asks the learner to say the text back, and retell_ok compares content words;
+# anything shorter is a fragment the learner cannot work with.
+MIN_TARGET_WORDS = 4
+MIN_TARGET_CONTENT_WORDS = 2
+
+
+def can_be_repeat_target(text: str) -> bool:
+    """Whether this text can be what the repeat turn asks the learner to say.
+
+    A fragment such as "I did" or "already finished" names the fix without giving a sentence to
+    say, and retell_ok cannot judge it either because the stopword filter empties the reference
+    set.
+    """
+    if len(re.findall(r"[A-Za-z']+", text)) < MIN_TARGET_WORDS:
+        return False
+    return len(content_words(text)) >= MIN_TARGET_CONTENT_WORDS
+
+
 def retell_ok(transcript: str, reference: str) -> bool:
     """Retelling counts as understood when 60% of the reference content words appear in the
     transcript. Function words and inflection are ignored, so paraphrasing is allowed: a question
     like "What did you work on yesterday?" is judged on work / yesterday, not on "did"."""
-
-    def words(text: str) -> set[str]:
-        return {
-            _stem(word) for word in re.findall(r"[a-z']+", text.lower()) if word not in STOPWORDS
-        }
-
-    wanted = words(reference)
+    wanted = content_words(reference)
     if not wanted:
         return False
-    return len(wanted & words(transcript)) / len(wanted) >= 0.6
+    return len(wanted & content_words(transcript)) / len(wanted) >= 0.6
 
 
 def plan_task(turn_count: int, listen_prompt: str, answer_prompt: str | None = None) -> dict:

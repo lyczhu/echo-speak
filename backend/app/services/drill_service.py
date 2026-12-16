@@ -3,7 +3,7 @@ from app.db.models import Session as DrillSession
 from app.db.models import naive_utcnow
 from app.db.repo import Repo
 from app.domain.coach import COACH_PROMPT_VERSION, FeedbackDraft, analyze_turn
-from app.domain.drill import SPEED_BY_LEVEL, pick_prompt, plan_task, retell_ok
+from app.domain.drill import SPEED_BY_LEVEL, can_be_repeat_target, pick_prompt, plan_task, retell_ok
 from app.domain.level import next_level
 from app.domain.weakness import phoneme_key, pick_phoneme
 from app.lib.audio import store_audio, to_pcm16k
@@ -178,9 +178,13 @@ class DrillService:
             else []
         )
         chosen = (pronounced + drafts)[:2]
-        # Blocking items are what the repeat turn exists for; at most two rows reach it.
+        # Blocking items are what the repeat turn exists for, but a fragment names the fix without
+        # giving a sentence to say back, so only targets that pass can_be_repeat_target are marked.
         blocking = [item for item in chosen if item.severity == "blocking"]
-        shown = {id(item) for item in (blocking[:2] or chosen[:1])}
+        targetable = [
+            item for item in (blocking or chosen[:1]) if can_be_repeat_target(item.sayable_version)
+        ]
+        shown = {id(item) for item in targetable[:2]}
 
         turn = self.repo.insert_turn(
             session_id=session_id,
