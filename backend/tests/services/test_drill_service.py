@@ -1,3 +1,5 @@
+from urllib.parse import quote
+
 import pytest
 
 from app.adapters.errors import ProviderError
@@ -5,7 +7,7 @@ from app.adapters.types import ASRResult, Phoneme, SentenceAssessment, WordAsses
 from app.db.repo import Repo
 from app.db.seed import seed_scenarios
 from app.domain.coach import FeedbackDraft
-from app.domain.drill import retell_ok
+from app.domain.drill import SPEED_BY_LEVEL, retell_ok
 from app.services.drill_service import DrillService
 from tests.helpers.wav import build_wav
 
@@ -188,6 +190,33 @@ def test_listening_turn_keeps_its_own_instruction(db_session):
     # The scene hint tells the learner what to answer, which is the next turn's job; showing it
     # here would describe a reply before the audio has been understood.
     assert task["hintZh"] == "先听，然后说说你听到什么"
+
+
+class CountingTTS(FakeTTS):
+    """Records what was rendered, so a task can be checked to warm exactly one clip."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, float]] = []
+
+    def speak(self, text, *, rate):
+        self.calls.append((text, rate))
+        return super().speak(text, rate=rate)
+
+
+def test_the_task_audio_is_a_link_to_the_warmed_clip(db_session, tmp_path):
+    seed_scenarios(db_session)
+    tts = CountingTTS()
+    service = DrillService(
+        Repo(db_session), FakeASR(), FakeAssessment(), tts, FakeLLM(), hotwords=[]
+    )
+    session = service.start_session("daily.greeting")
+    task = service.next_task(session.id)
+    rate = SPEED_BY_LEVEL[task["difficulty"]]
+    # The clip is rendered before the turn starts, so the first tap plays instantly.
+    assert tts.calls == [(task["promptText"], rate)]
+    assert task["aiAudioUrl"] == f"/api/tts?text={quote(task['promptText'])}&rate={rate}"
+    # The link names that cache entry: nothing is copied into the audio folder.
+    assert not (tmp_path / "data" / "audio").exists()
 
 
 def test_the_coach_is_told_which_question_the_answer_belongs_to(db_session):

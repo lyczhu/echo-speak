@@ -1,3 +1,5 @@
+from urllib.parse import quote
+
 from app.adapters.errors import ProviderError
 from app.adapters.types import ASRProvider, AssessmentProvider, LLMProvider, TTSProvider
 from app.db.models import Session as DrillSession
@@ -115,9 +117,12 @@ class DrillService:
 
         audio_url = ""
         if task["promptText"]:
-            audio, _ = self.tts.speak(task["promptText"], rate=SPEED_BY_LEVEL[session.difficulty])
-            path, _ = store_audio(audio, "mp3")
-            audio_url = f"/api/audio/{path.name}"
+            rate = SPEED_BY_LEVEL[session.difficulty]
+            # Render (or hit the cache) before the turn starts: the learner should not meet a
+            # silent 加载中 on the first tap, and a provider outage stays a load-time failure.
+            self.tts.speak(task["promptText"], rate=rate)
+            # The link names that cache entry, so playing it later leaves no copy behind.
+            audio_url = f"/api/tts?text={quote(task['promptText'])}&rate={rate}"
         return {
             **task,
             "sessionId": session_id,
