@@ -9,6 +9,8 @@ from app.db.models import Scenario
 # D2 <= 14 words, D3 free but no stacked clauses. Every template carries 1-2 slots with >= 4
 # values so pick_prompt can rotate them; slots swap time / object / quantity / detail only,
 # never the task type. hintZh tells the learner what to do after hearing the line.
+# A pronoun clitic right after an opening subordinator ("Since we're ...") is voiced as one
+# ~120 ms beat, so such a template opens with the clitic and moves the subordinator behind it.
 SCENARIOS: list[dict] = [
     {
         "slug": "daily.greeting",
@@ -121,7 +123,7 @@ SCENARIOS: list[dict] = [
                 "level": 3,
                 "family": "premise",
                 "hintZh": "顺着对方的前提说近况",
-                "template": "Since we're neighbours now, how has {period} been for you?",
+                "template": "We're neighbours now, so how has {period} been for you?",
                 "slots": {
                     "period": ["your first week", "the move", "your new routine", "this month"]
                 },
@@ -1081,7 +1083,7 @@ SCENARIOS: list[dict] = [
                 "level": 3,
                 "family": "premise",
                 "hintZh": "请对方放慢再讲一遍",
-                "template": "Since I'm new to {area}, can you explain {part} once more, slowly?",
+                "template": "I'm new to {area}, so can you explain {part} once more, slowly?",
                 "slots": {
                     "area": ["this service", "the pipeline", "the deployment", "the scheduler"],
                     "part": [
@@ -1755,7 +1757,7 @@ SCENARIOS: list[dict] = [
                 "level": 3,
                 "family": "premise",
                 "hintZh": "先给观察再问挑战",
-                "template": "Given that we're {situation}, is there anything you'd like to ask?",
+                "template": "We're {situation} right now, so is there anything you'd like to ask?",
                 "slots": {
                     "situation": [
                         "growing quickly",
