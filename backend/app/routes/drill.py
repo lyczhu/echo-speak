@@ -37,19 +37,33 @@ def next_task(session_id: str, service: DrillService = Depends(get_service)) -> 
         raise HTTPException(404, str(exc)) from exc
 
 
+@router.post("/sessions/{session_id}/hint")
+def hint(session_id: str, service: DrillService = Depends(get_service)) -> dict:
+    try:
+        return service.hint(session_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @router.post("/turns")
 async def submit_turn(
     audio: UploadFile = File(...),
     session_id: str = Form(alias="sessionId"),
     kind: str = Form(...),
     duration_ms: int = Form(alias="durationMs"),
+    assisted: bool = Form(False),
     service: DrillService = Depends(get_service),
 ) -> dict:
     data = await audio.read()
     ext = (audio.filename or "clip.webm").rsplit(".", 1)[-1].lower()
     try:
         return service.submit_turn(
-            session_id=session_id, kind=kind, audio=data, ext=ext, duration_ms=duration_ms
+            session_id=session_id,
+            kind=kind,
+            audio=data,
+            ext=ext,
+            duration_ms=duration_ms,
+            assisted=assisted,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc

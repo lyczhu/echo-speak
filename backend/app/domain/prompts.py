@@ -52,3 +52,20 @@ Rewrite the single English sentence into a version the student can say out loud 
 
 Output JSON only:
 {{"items":[{{"type":"grammar|chunk|fluency|pronunciation","severity":"blocking|noticeable|polish","span":"fragment","sayable_version":"...","advanced_version":"","reason_zh":"...","level_tag":"i|i+1|i+2"}}]}}"""
+
+
+def build_hint_prompt(level: int) -> str:
+    profile = LEVEL_PROFILES[level]
+    return f"""You are an English speaking coach helping a learner who is {profile["description"]}
+and has just heard one English question in a conversation scene.
+
+Return two things:
+1. question_zh: the meaning of the question in natural Chinese, at most 40 characters, no explanation.
+2. model_answer: one English sentence the learner could say to answer it, using only the 6000 most
+   common words, {profile["sentence_rule"]}, with a subject and a verb, at most
+   {profile["max_len_ratio"]}x the length of the question.
+
+The learner will read model_answer aloud, so it has to be speakable as it stands.
+
+Output JSON only:
+{{"question_zh":"...","model_answer":"..."}}"""

@@ -3,11 +3,14 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import AudioButton from '../components/AudioButton.vue'
-import FeedbackCard from '../components/FeedbackCard.vue'
 import RecordButton from '../components/RecordButton.vue'
 import { api } from '../lib/api'
 import { STEPS, progressOf } from '../lib/steps'
-import { retellVerdict, showsPrompt } from '../lib/turn'
+import { retellVerdict } from '../lib/turn'
+
+// Three layers of help on the answer turn: the question itself, what it means, then a sentence to
+// say. Each tap is a deliberate crutch, so nothing arrives before it is asked for.
+const HINT_LABELS = ['不知道怎么答？看提示', '还是不懂？看中文', '给我一句参考']
 
 type Task = {
   kind: 'listen_retell' | 'speak_answer' | 'repeat_after' | 'settle'
@@ -32,10 +35,15 @@ type TurnResult = {
   retellOk?: boolean | null
   // The answer turn reports when the question was read back instead of answered.
   echo?: boolean
-  // What the repeat turn would work on; empty when there is nothing left to fix.
+  // The sentence the learner should say again; empty when there is nothing left to fix.
   repeatTarget?: string | null
   analyzePending: boolean
   feedback: FeedbackItem[]
+}
+
+type Hint = {
+  questionZh: string
+  modelAnswer: string
 }
 
 const route = useRoute()
@@ -54,21 +62,59 @@ const busy = ref(false)
 const failure = ref('')
 // The listening turn starts with nothing heard, so the clip is the primary action until it plays.
 const heard = ref(false)
-// The question is hidden on the answer turn; showing it is a deliberate crutch, not the default.
-const revealed = ref(false)
+// How many hint layers the learner has opened on the answer turn, 0 to 3.
+const hintLevel = ref(0)
+const hint = ref<Hint>()
+const hintLoading = ref(false)
+// The retake belongs to the answer card: the feedback names the sentence, the learner says it
+// again right there, and no second task is fetched.
+const target = ref('')
+// The feedback and the sentence share one card until the learner asks to copy it; from then on the
+// sentence is the only thing on screen.
+const showingTarget = ref(false)
+const repeated = ref(false)
 
-const showsTaskPrompt = computed(() => !task.value || showsPrompt(task.value.kind))
 const progress = computed(() => progressOf(task.value?.kind ?? 'listen_retell'))
 const isListen = computed(() => task.value?.kind === 'listen_retell')
 const isAnswer = computed(() => task.value?.kind === 'speak_answer')
 const isRepeat = computed(() => task.value?.kind === 'repeat_after')
 const isSettle = computed(() => task.value?.kind === 'settle')
 const listenPending = computed(() => isListen.value && !heard.value)
-// A session ends on the repeat turn, or on an answer that left nothing worth repeating.
-const canFinish = computed(() => {
-  if (isRepeat.value) return true
-  return isAnswer.value && Boolean(result.value) && !result.value?.repeatTarget
-})
+// A session resumed mid-retake still arrives as a repeat task; its sentence is the target.
+const repeatTarget = computed(() =>
+  isRepeat.value ? (task.value?.promptText ?? '') : target.value,
+)
+// Reading the reference answer is imitation, not answering: only pronunciation is scored, and
+// nothing is left to improve afterwards.
+const assisted = computed(
+  () => isAnswer.value && hintLevel.value > 2 && !result.value && !repeatTarget.value,
+)
+// Once the sentence stands alone it is the model to copy, not part of a review.
+const sentenceOnly = computed(() => isRepeat.value || showingTarget.value)
+const leadFeedback = computed(() => result.value?.feedback[0])
+const extraReasons = computed(() =>
+  (result.value?.feedback ?? []).slice(1).map((item) => item.reasonZh),
+)
+const reasons = computed(() => (result.value?.feedback ?? []).map((item) => item.reasonZh))
+// A scored take can always be taken again: the reference sentence is still there, so saying it a
+// second time is the only way to clear a phone that was read wrong.
+const scored = computed(() =>
+  (result.value?.feedback ?? []).some((item) => item.type === 'pronunciation'),
+)
+const canRetry = computed(() => repeated.value || (scored.value && !repeatTarget.value))
+// The clip follows what the learner is about to say: the question on a listening or answer turn,
+// the sentence to copy once there is one.
+const spokenText = computed(
+  () => repeatTarget.value || (assisted.value ? (hint.value?.modelAnswer ?? '') : ''),
+)
+const audioSrc = computed(() =>
+  spokenText.value
+    ? `/api/tts?rate=0.9&text=${encodeURIComponent(spokenText.value)}`
+    : (task.value?.aiAudioUrl ?? ''),
+)
+const submitKind = computed(() =>
+  repeatTarget.value ? 'repeat_after' : (task.value?.kind ?? ''),
+)
 
 function readQueue(): string[] {
   try {
@@ -86,7 +132,11 @@ async function load() {
   task.value = undefined
   result.value = undefined
   heard.value = false
-  revealed.value = false
+  hintLevel.value = 0
+  hint.value = undefined
+  target.value = ''
+  showingTarget.value = false
+  repeated.value = false
   failure.value = ''
   loading.value = true
   try {
@@ -98,11 +148,37 @@ async function load() {
   }
 }
 
-// The repeat turn can be taken again: the sentence is still what the feedback asked for, and the
+// The retake can be taken again: the sentence is still what the feedback asked for, and the
 // server accepts another take against the same target.
 function retry() {
   result.value = undefined
+  repeated.value = false
   failure.value = ''
+}
+
+// One tap per layer. The question is already on the client; the translation and the model answer
+// are generated together on the second tap and kept, so the third tap costs nothing.
+async function moreHint() {
+  if (hintLevel.value === 0) {
+    hintLevel.value = 1
+    return
+  }
+  if (hintLevel.value === 1) {
+    if (!hint.value) {
+      hintLoading.value = true
+      try {
+        hint.value = await api.post<Hint>(`/api/sessions/${sessionId.value}/hint`, {})
+      } catch (err) {
+        failure.value = (err as Error).message
+        return
+      } finally {
+        hintLoading.value = false
+      }
+    }
+    hintLevel.value = 2
+    return
+  }
+  if (hintLevel.value === 2) hintLevel.value = 3
 }
 
 async function nextSession() {
@@ -153,13 +229,20 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
   }
   busy.value = true
   failure.value = ''
+  const kind = submitKind.value
   const form = new FormData()
   form.set('audio', new File([blob], `clip.${ext}`, { type: blob.type }))
   form.set('sessionId', sessionId.value)
-  form.set('kind', task.value.kind)
+  form.set('kind', kind)
   form.set('durationMs', String(ms))
+  form.set('assisted', String(kind === 'speak_answer' && assisted.value))
   try {
-    result.value = await api.postForm<TurnResult>('/api/turns', form)
+    const data = await api.postForm<TurnResult>('/api/turns', form)
+    if (kind === 'repeat_after') repeated.value = true
+    // The retake happens on this card, so the target has to be kept here rather than fetched
+    // from the next task.
+    if (kind === 'speak_answer' && data.repeatTarget) target.value = data.repeatTarget
+    result.value = data
   } catch (err) {
     failure.value = (err as Error).message
   } finally {
@@ -200,33 +283,63 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
     <p v-if="loading" class="loading">加载中…</p>
 
     <template v-if="task">
-      <!-- The listening and answer cards hold nothing once answered: the result says what
-           happened, and the sentence to copy belongs only to the repeat turn. -->
-      <article v-if="!result || showsTaskPrompt" class="task">
+      <!-- The listening turn has nothing to show but what to do with the clip. -->
+      <article v-if="isListen && !result" class="task">
         <p class="step">{{ progress.label }}</p>
-        <h2 v-if="showsTaskPrompt" class="sayable">{{ task.promptText }}</h2>
-        <template v-else-if="isAnswer">
-          <p class="hint">{{ task.hintZh }}</p>
-          <p v-if="revealed" class="question">{{ task.promptText }}</p>
-          <button v-else class="quiet" type="button" @click="revealed = true">看一下问题</button>
-          <p v-if="revealed" class="hint">看着问题容易变成念句子，能自己答就先别看</p>
+        <p class="hint">{{ task.hintZh }}</p>
+      </article>
+
+      <!-- The answer turn: the question is withheld until asked for, one layer at a time. -->
+      <article v-if="isAnswer && !result && !sentenceOnly" class="task">
+        <p class="step">{{ progress.label }}</p>
+        <p class="hint">{{ task.hintZh }}</p>
+        <template v-if="hintLevel > 0">
+          <p class="label">问题</p>
+          <p class="question">{{ task.promptText }}</p>
         </template>
-        <p v-else class="hint">{{ task.hintZh }}</p>
+        <template v-if="hintLevel > 1 && hint">
+          <p class="label">意思</p>
+          <p class="meaning">{{ hint.questionZh }}</p>
+        </template>
+        <template v-if="hintLevel > 2 && hint">
+          <p class="label">参考</p>
+          <p class="sayable">{{ hint.modelAnswer }}</p>
+          <p class="hint">照着说一遍就行，这一轮只看发音</p>
+        </template>
+        <button
+          v-if="hintLevel < 3"
+          class="quiet"
+          type="button"
+          :disabled="hintLoading"
+          @click="moreHint"
+        >
+          {{ HINT_LABELS[hintLevel] }}
+        </button>
+      </article>
+
+      <!-- A session resumed mid-retake, or a retake that was asked for again, lands here: the
+           sentence to copy and nothing else. -->
+      <article v-if="sentenceOnly && repeatTarget" class="task">
+        <p class="step">改后再说</p>
+        <h2 class="sayable">{{ repeatTarget }}</h2>
       </article>
 
       <template v-if="result">
-        <article class="line">
+        <!-- A review keeps the answer, the sentence and the reason together; once the learner is
+             copying the sentence, only the sentence stays. -->
+        <article v-if="!sentenceOnly" class="line">
           <p class="label">你说的</p>
           <p class="said">{{ result.transcript }}</p>
         </article>
-        <p v-if="result.echo" class="echo">
+        <p v-if="result.echo && !sentenceOnly" class="echo">
           这像是在重复我的问题。用一句自己的话回答它，语法不完美也没关系。
         </p>
         <p v-if="result.analyzePending" class="pending">
           本次只保存了录音，反馈稍后重算，可以继续下一句。
         </p>
+
         <template v-if="isListen">
-          <article class="verdict" :class="{ hit: result.retellOk }">
+          <article v-if="!showingTarget" class="verdict" :class="{ hit: result.retellOk }">
             <p class="verdict-line">{{ retellVerdict(Boolean(result.retellOk)) }}</p>
             <template v-if="result.targetText">
               <p class="label">原文</p>
@@ -234,18 +347,21 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
             </template>
           </article>
         </template>
-        <template v-else>
-          <FeedbackCard v-for="(item, index) in result.feedback" :key="index" :item="item" />
-          <button
-            v-if="isRepeat"
-            class="quiet"
-            type="button"
-            :disabled="busy"
-            @click="retry"
-          >
-            再说一遍
-          </button>
-        </template>
+
+        <article v-else-if="!sentenceOnly && repeatTarget" class="task">
+          <p class="step">这样说</p>
+          <h2 class="sayable">{{ repeatTarget }}</h2>
+          <p v-if="leadFeedback" class="hint">为什么　{{ leadFeedback.reasonZh }}</p>
+          <p v-if="extraReasons.length" class="hint">{{ extraReasons.join('；') }}</p>
+        </article>
+
+        <!-- A retake or a reading take is scored phone by phone, never rewritten. -->
+        <p v-if="reasons.length && (sentenceOnly || !repeatTarget)" class="score">
+          {{ reasons.join('；') }}
+        </p>
+        <button v-if="canRetry" class="quiet retry" type="button" :disabled="busy" @click="retry">
+          再说一遍
+        </button>
       </template>
     </template>
 
@@ -257,18 +373,32 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
       </template>
       <template v-else-if="!result">
         <AudioButton
-          :key="task.aiAudioUrl"
+          :key="audioSrc"
           class="bar-audio"
-          :src="task.aiAudioUrl"
+          :src="audioSrc"
           :primary="listenPending"
           @started="heard = true"
         />
         <RecordButton :disabled="busy" :quiet="listenPending" @recorded="onRecorded" />
       </template>
+      <template v-else-if="isListen">
+        <button class="primary" type="button" :disabled="busy" @click="load()">下一步</button>
+      </template>
+      <template v-else-if="repeatTarget && !sentenceOnly">
+        <button class="primary" type="button" :disabled="busy" @click="showingTarget = true">
+          照着说一遍
+        </button>
+      </template>
+      <template v-else-if="repeatTarget">
+        <AudioButton :key="audioSrc" class="bar-audio" :src="audioSrc" />
+        <RecordButton v-if="!repeated" :disabled="busy" @recorded="onRecorded" />
+        <button v-else class="primary" type="button" :disabled="busy" @click="nextSession">
+          完成本次练习
+        </button>
+      </template>
       <template v-else>
-        <AudioButton v-if="isRepeat" :key="task.aiAudioUrl" class="bar-audio" :src="task.aiAudioUrl" />
-        <button class="primary" type="button" :disabled="busy" @click="canFinish ? nextSession() : load()">
-          {{ canFinish ? '完成本次练习' : '下一步' }}
+        <button class="primary" type="button" :disabled="busy" @click="nextSession">
+          完成本次练习
         </button>
       </template>
     </div>
@@ -277,10 +407,15 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
 
 <style scoped>
 .drill {
-  display: grid;
+  /* Fills the shell so the action bar can sit at the bottom even on a short turn, and keeps the
+     bar in flow: a fixed bar is dropped by mobile browsers that paint their own toolbar. */
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
   gap: var(--space-3);
-  /* Clears the fixed action bar so the last card is not hidden behind it. */
-  padding-bottom: calc(96px + var(--safe-bottom));
+  /* The bar's negative margin reaches through the shell's bottom padding, so the page needs no
+     padding of its own at the end. */
+  padding-bottom: 0;
 }
 
 .top {
@@ -385,6 +520,11 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
   font-size: var(--font-small);
 }
 
+/* Sits under the score in the page column, so it takes its own width instead of the row. */
+.retry {
+  align-self: start;
+}
+
 .line {
   display: grid;
   gap: var(--space-1);
@@ -401,6 +541,11 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
 
 .said {
   margin: 0;
+}
+
+.meaning {
+  margin: 0;
+  line-height: 1.5;
 }
 
 .question {
@@ -451,15 +596,18 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
   font-size: var(--font-small);
 }
 
+.score {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: var(--font-small);
+}
+
 .actions {
-  position: fixed;
-  right: 0;
+  position: sticky;
   bottom: 0;
-  left: 0;
   display: flex;
   gap: var(--space-3);
-  max-width: 560px;
-  margin: 0 auto;
+  margin: auto calc(var(--space-4) * -1) calc(var(--space-4) * -1);
   padding: var(--space-3) var(--space-4) calc(var(--space-3) + var(--safe-bottom));
   border-top: 1px solid var(--c-border);
   background: var(--c-surface);

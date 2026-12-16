@@ -105,6 +105,11 @@ class Repo:
     def find_turn(self, turn_id: str) -> Turn | None:
         return self.s.get(Turn, turn_id)
 
+    def last_turn(self, session_id: str) -> Turn | None:
+        return self.s.scalars(
+            select(Turn).where(Turn.session_id == session_id).order_by(Turn.index.desc())
+        ).first()
+
     # feedback
     def insert_feedback(self, rows: list[dict]) -> None:
         if not rows:
@@ -183,6 +188,15 @@ class Repo:
         session = self.find_session(session_id)
         if session:
             session.prompt_text = prompt_text
+            self.s.commit()
+
+    def update_session_hint(self, session_id: str, *, question_zh: str, model_answer: str) -> None:
+        """Written once: the hint describes the question the session was built on, so it never
+        changes after the first generation."""
+        session = self.find_session(session_id)
+        if session:
+            session.question_zh = question_zh
+            session.model_answer = model_answer
             self.s.commit()
 
     def bump_session_miss(self, session_id: str) -> int:

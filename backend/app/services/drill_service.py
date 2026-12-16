@@ -3,7 +3,13 @@ from app.adapters.types import ASRProvider, AssessmentProvider, LLMProvider, TTS
 from app.db.models import Session as DrillSession
 from app.db.models import naive_utcnow
 from app.db.repo import Repo
-from app.domain.coach import COACH_PROMPT_VERSION, FeedbackDraft, analyze_turn
+from app.domain.coach import (
+    COACH_PROMPT_VERSION,
+    HINT_PROMPT_VERSION,
+    FeedbackDraft,
+    analyze_turn,
+    answer_hint,
+)
 from app.domain.drill import (
     SPEED_BY_LEVEL,
     can_be_repeat_target,
@@ -70,8 +76,13 @@ class DrillService:
         )
         due = self.repo.due_chunks()
         turn_count = self.repo.count_turns(session_id)
+        last = self.repo.last_turn(session_id)
         target = self.repo.repeat_target(session_id) if turn_count >= 2 else None
-        if target:
+        if last and (last.kind == "repeat_after" or last.assisted):
+            # The retake is the uptake of the answer, and a reading take is an imitation: neither
+            # leaves anything to do in this session.
+            task = {"kind": "settle", "promptText": "", "hintZh": "这一轮练完了"}
+        elif target:
             task = {
                 "kind": "repeat_after",
                 "promptText": target,
@@ -114,21 +125,61 @@ class DrillService:
             "difficulty": session.difficulty,
         }
 
+    # --- hint ---
+    def hint(self, session_id: str) -> dict:
+        """The answer turn is the only place a hint makes sense: the question has been heard, and
+        the learner is stuck on what to say back. Translation and a model answer are generated
+        together, once per session, because the question never changes."""
+        session = self.repo.find_session(session_id)
+        if session is None:
+            raise ValueError(f"unknown session {session_id}")
+        if not session.prompt_text:
+            raise ValueError("还没有要回答的问题")
+        if not session.question_zh or not session.model_answer:
+            level = self.repo.ensure_user().speaking_level
+            with log_provider(
+                self.repo.s,
+                provider=self.llm.name,
+                model=self.llm.model,
+                prompt_version=HINT_PROMPT_VERSION,
+            ):
+                got = answer_hint(session.prompt_text, level, self.llm)
+            self.repo.update_session_hint(
+                session_id, question_zh=got.question_zh, model_answer=got.model_answer
+            )
+            return {"questionZh": got.question_zh, "modelAnswer": got.model_answer}
+        return {"questionZh": session.question_zh, "modelAnswer": session.model_answer}
+
     # --- turn ---
     def submit_turn(
-        self, *, session_id: str, kind: str, audio: bytes, ext: str, duration_ms: int
+        self,
+        *,
+        session_id: str,
+        kind: str,
+        audio: bytes,
+        ext: str,
+        duration_ms: int,
+        assisted: bool = False,
     ) -> dict:
         session = self.repo.find_session(session_id)
         if session is None:
             raise ValueError(f"unknown session {session_id}")
         if len(audio) < MIN_AUDIO_BYTES:
             raise ValueError(EMPTY_TAKE)
+        if assisted and kind != "speak_answer":
+            raise ValueError("只有回答可以跟读")
         path, mime = store_audio(audio, ext)
         # The repeat target is whatever the server told the learner to say; accepting it from the
         # request would let a client grade itself against a sentence of its own choosing.
         target_text = self.repo.repeat_target(session_id) if kind == "repeat_after" else None
         if kind == "repeat_after" and not target_text:
             raise ValueError("no feedback item to repeat")
+        if assisted:
+            # Reading the reference answer is an imitation, so that answer is the sentence to
+            # score against; without it the client skipped the hint it claims to have read.
+            target_text = session.model_answer
+            if not target_text:
+                raise ValueError("先看提示再跟读")
 
         with log_provider(
             self.repo.s, provider=self.asr.name, model=self.asr.model, input_units=len(audio)
@@ -145,7 +196,7 @@ class DrillService:
 
         assessment = None
         pitch = None
-        if kind == "repeat_after":
+        if kind == "repeat_after" or assisted:
             pcm = to_pcm16k(audio, ext)
             # The assessment would happily score silence; the turn is only worth recording if
             # something was said into it.
@@ -195,7 +246,11 @@ class DrillService:
             # The question is what the answer has to answer; without it the coach rewrites whatever
             # it is handed, including the question itself when the learner reads it back.
             question = (session.prompt_text or "") if kind == "speak_answer" else ""
-            if question and echoes_prompt(asr_result.text, question):
+            if assisted:
+                # The learner read the reference answer aloud: it is already the good version, so
+                # asking the coach to improve it would only produce the sentence back again.
+                pass
+            elif question and echoes_prompt(asr_result.text, question):
                 # Reading the question is a failed attempt, not a sentence to rewrite: no coach call,
                 # no feedback item, and no repeat target to work on.
                 echo = True
@@ -230,9 +285,16 @@ class DrillService:
         # Blocking items are what the repeat turn exists for, but a fragment names the fix without
         # giving a sentence to say back, so only targets that pass can_be_repeat_target are marked.
         blocking = [item for item in chosen if item.severity == "blocking"]
-        targetable = [
-            item for item in (blocking or chosen[:1]) if can_be_repeat_target(item.sayable_version)
-        ]
+        # An assisted take has nothing to say back: the sentence was the reference already.
+        targetable = (
+            []
+            if assisted
+            else [
+                item
+                for item in (blocking or chosen[:1])
+                if can_be_repeat_target(item.sayable_version)
+            ]
+        )
         shown = {id(item) for item in targetable[:2]}
 
         turn = self.repo.insert_turn(
@@ -248,6 +310,7 @@ class DrillService:
             target_text=target_text,
             assessment=assessment.model_dump() if assessment else None,
             analyze_pending=pending,
+            assisted=assisted,
         )
         self.repo.insert_feedback(
             [

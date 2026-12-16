@@ -76,6 +76,9 @@ class Session(OwnedMixin, Base):
     misses: Mapped[int] = mapped_column(Integer, default=0)
     # The sentence this session was actually built on; retelling is judged against it.
     prompt_text: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Hints are generated once per session when the learner asks for them.
+    question_zh: Mapped[str | None] = mapped_column(String, nullable=True)
+    model_answer: Mapped[str | None] = mapped_column(String, nullable=True)
     status: Mapped[str] = mapped_column(String, default="active")
     started_at: Mapped[datetime] = mapped_column(DateTime, default=naive_utcnow)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -97,6 +100,9 @@ class Turn(OwnedMixin, Base):
     retell_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     assessment: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     analyze_pending: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The learner read the reference answer instead of answering on their own; only the
+    # pronunciation of that take is judged.
+    assisted: Mapped[bool] = mapped_column(Boolean, default=False)
     tts_audio_path: Mapped[str | None] = mapped_column(String, nullable=True)
 
 

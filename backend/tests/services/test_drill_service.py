@@ -52,8 +52,10 @@ class FakeLLM:
     name, model = "fake-llm", "m"
 
     def json(self, system, user, schema):
-        from app.domain.coach import FeedbackList
+        from app.domain.coach import FeedbackList, Hint
 
+        if schema is Hint:
+            return Hint(question_zh="你好，我们好像没见过。", model_answer="I'm the new tenant.")
         return FeedbackList(
             items=[
                 FeedbackDraft(
@@ -310,6 +312,30 @@ def test_a_provider_failure_on_real_speech_stays_a_provider_failure(db_session):
         )
 
 
+def test_the_repeat_take_ends_the_session(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    session = service.start_session("dev.standup")
+    question = service.next_task(session.id)["promptText"]
+    catcher = DrillService(
+        Repo(db_session), EchoASR(question), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    catcher.submit_turn(
+        session_id=session.id, kind="listen_retell", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    )
+    service.submit_turn(
+        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    )
+    assert service.next_task(session.id)["kind"] == "repeat_after"
+    service.submit_turn(
+        session_id=session.id, kind="repeat_after", audio=REAL_WAV, ext="wav", duration_ms=6000
+    )
+    # The retake is the uptake of the answer; once it is done the session has nothing left.
+    assert service.next_task(session.id)["kind"] == "settle"
+
+
 def test_repeat_turn_refuses_a_silent_take(db_session):
     service = build_service(db_session)
     session = service.start_session("dev.standup")
@@ -378,6 +404,91 @@ def test_answer_with_a_blocking_item_leads_to_the_repeat_turn(db_session):
     )
     assert result["repeatTarget"] == result["feedback"][0]["sayableVersion"]
     assert service.next_task(session.id)["kind"] == "repeat_after"
+
+
+class HintLLM(FakeLLM):
+    """Answers both schemas and counts calls, so a reused hint can be told from a regenerated one."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.user = ""
+
+    def json(self, system, user, schema):
+        from app.domain.coach import FeedbackList, Hint
+
+        self.calls += 1
+        self.user = user
+        if schema is Hint:
+            return Hint(question_zh="你好，我们好像没见过。", model_answer="I'm the new tenant.")
+        return FeedbackList(items=[])
+
+
+def test_the_hint_translates_the_question_and_offers_an_answer(db_session):
+    seed_scenarios(db_session)
+    llm = HintLLM()
+    service = DrillService(
+        Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), llm, hotwords=[]
+    )
+    session = service.start_session("daily.greeting")
+    question = service.next_task(session.id)["promptText"]
+
+    hint = service.hint(session.id)
+    assert hint["questionZh"] == "你好，我们好像没见过。"
+    assert hint["modelAnswer"] == "I'm the new tenant."
+    # The hint describes the question that was actually served, not a fresh one.
+    assert llm.user == question
+
+    # Asking again reuses the stored hint instead of paying for another generation.
+    assert service.hint(session.id)["modelAnswer"] == "I'm the new tenant."
+    assert llm.calls == 1
+
+
+def test_the_hint_needs_a_question_to_describe(db_session):
+    service = build_service(db_session)
+    session = service.start_session("daily.greeting")
+    # Nothing has been served yet, so there is no sentence the learner could be stuck on.
+    with pytest.raises(ValueError, match="问题"):
+        service.hint(session.id)
+
+
+def test_a_reading_take_is_scored_for_pronunciation_only(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    session = service.start_session("daily.greeting")
+    service.next_task(session.id)
+    service.hint(session.id)
+
+    result = service.submit_turn(
+        session_id=session.id,
+        kind="speak_answer",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=6000,
+        assisted=True,
+    )
+    # The learner read the reference answer, so there is no wording to improve and no echo.
+    assert result["echo"] is False
+    assert [item["type"] for item in result["feedback"]] == ["pronunciation"]
+    assert result["repeatTarget"] is None
+    # Nothing is left to say back, so the session ends instead of asking for a retake.
+    assert service.next_task(session.id)["kind"] == "settle"
+
+
+def test_a_reading_take_needs_the_reference_first(db_session):
+    service = build_service(db_session)
+    session = service.start_session("daily.greeting")
+    service.next_task(session.id)
+    with pytest.raises(ValueError, match="先看提示"):
+        service.submit_turn(
+            session_id=session.id,
+            kind="speak_answer",
+            audio=FAKE_AUDIO,
+            ext="wav",
+            duration_ms=6000,
+            assisted=True,
+        )
 
 
 def test_retell_ok_judges_content_words_only():
