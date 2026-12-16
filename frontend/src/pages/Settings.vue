@@ -20,6 +20,7 @@ const REASON: Record<string, string> = {
   too_easy: '觉得太简单，手动升档',
   auto_up: '连续两次通过，自动升档',
   auto_down: '这次没听懂，自动降档',
+  'retell failed': '复述没通过，自动降档',
   self_select: '首次自选',
   'skipped, default D1': '跳过，默认从 D1 开始',
 }
@@ -60,27 +61,41 @@ async function adjust(kind: 'too_hard' | 'too_easy') {
 
 <template>
   <section class="settings">
-    <h1>开口量</h1>
-    <p class="stat">今天说了 {{ Math.round(spokenTodayMs / 1000) }} 秒</p>
-    <p class="stat">最近一周练了 {{ activeDays }} 天</p>
+    <article class="card">
+      <h2>开口量</h2>
+      <div class="figures">
+        <p>
+          <small>今天开口</small>
+          <strong>{{ Math.round(spokenTodayMs / 1000) }} 秒</strong>
+        </p>
+        <p>
+          <small>最近一周</small>
+          <strong>{{ activeDays }} 天</strong>
+        </p>
+      </div>
+    </article>
 
-    <h1>难度</h1>
-    <p class="stat">当前表达档 D{{ level ?? '-' }}</p>
-    <div class="row">
-      <button class="ghost" type="button" :disabled="busy" @click="adjust('too_hard')">太难</button>
-      <button class="ghost" type="button" :disabled="busy" @click="adjust('too_easy')">
-        太简单
-      </button>
-    </div>
+    <article class="card">
+      <h2>难度</h2>
+      <p class="stat">当前表达档 <strong>D{{ level ?? '-' }}</strong></p>
+      <div class="row">
+        <button class="ghost" type="button" :disabled="busy" @click="adjust('too_hard')">太难</button>
+        <button class="ghost" type="button" :disabled="busy" @click="adjust('too_easy')">
+          太简单
+        </button>
+      </div>
+    </article>
 
-    <h1>变更历史</h1>
-    <p v-if="history.length === 0" class="empty">还没有调整过档位。</p>
-    <ul v-else>
-      <li v-for="(event, index) in history" :key="index">
-        <span class="moved">D{{ event.fromLevel }} → D{{ event.toLevel }}</span>
-        <small>{{ REASON[event.reason] ?? event.reason }}</small>
-      </li>
-    </ul>
+    <article class="card">
+      <h2>变更历史</h2>
+      <p v-if="history.length === 0" class="empty">还没有调整过档位。</p>
+      <ul v-else>
+        <li v-for="(event, index) in history" :key="index">
+          <span class="moved">D{{ event.fromLevel }} → D{{ event.toLevel }}</span>
+          <small>{{ REASON[event.reason] ?? event.reason }}</small>
+        </li>
+      </ul>
+    </article>
 
     <p v-if="failure" class="failure">{{ failure }}</p>
   </section>
@@ -89,12 +104,47 @@ async function adjust(kind: 'too_hard' | 'too_easy') {
 <style scoped>
 .settings {
   display: grid;
-  gap: var(--space-2);
+  gap: var(--space-3);
 }
 
-h1 {
-  margin: var(--space-2) 0 0;
-  font-size: var(--font-title);
+.card {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--c-surface);
+}
+
+h2 {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: var(--font-small);
+  font-weight: 500;
+}
+
+.figures {
+  display: flex;
+  gap: var(--space-6);
+}
+
+.figures p {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+}
+
+.figures strong {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.figures small,
+.stat,
+.empty,
+li small {
+  color: var(--c-muted);
+  font-size: var(--font-small);
 }
 
 .stat {
@@ -132,19 +182,13 @@ ul {
 li {
   display: grid;
   gap: 2px;
-  padding: var(--space-3);
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius);
-  background: var(--c-surface);
+  background: var(--c-bg);
 }
 
 .moved {
   font-size: var(--font-body);
-}
-
-small,
-.empty {
-  color: var(--c-muted);
-  font-size: var(--font-small);
 }
 
 .empty {

@@ -1,21 +1,37 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 
+import AudioButton from '../components/AudioButton.vue'
 import { api } from '../lib/api'
+import { describeWeak } from '../lib/weak'
 
 type Chunk = { textEn: string; intentZh: string }
-type Weak = { key: string; evidenceCount: number }
+type WeakView = { key: string; word: string; phone: string; count: number }
 
 const due = ref<Chunk[]>([])
-const weak = ref<Weak[]>([])
+const weak = ref<WeakView[]>([])
 const loaded = ref(false)
 const failure = ref('')
 
+// Reviewing is listening first: the chunk is played at a slightly slower rate than the drill.
+function chunkAudio(text: string): string {
+  return `/api/tts?rate=0.9&text=${encodeURIComponent(text)}`
+}
+
+function wordAudio(word: string): string {
+  return `/api/tts?rate=0.75&text=${encodeURIComponent(word)}`
+}
+
 onMounted(async () => {
   try {
-    const data = await api.get<{ due: Chunk[]; weak: Weak[] }>('/api/library')
+    const data = await api.get<{ due: Chunk[]; weak: { key: string; evidenceCount: number }[] }>(
+      '/api/library',
+    )
     due.value = data.due
-    weak.value = data.weak
+    weak.value = data.weak.map((item) => ({
+      key: item.key,
+      ...describeWeak(item.key, item.evidenceCount),
+    }))
   } catch (err) {
     failure.value = (err as Error).message
   } finally {
@@ -30,8 +46,11 @@ onMounted(async () => {
     <p v-if="loaded && due.length === 0" class="empty">还没有待复习的语块，重说通过的句子会进这里。</p>
     <ul v-else>
       <li v-for="chunk in due" :key="chunk.textEn">
-        <span class="say">{{ chunk.textEn }}</span>
-        <small>{{ chunk.intentZh }}</small>
+        <div class="body">
+          <span class="say">{{ chunk.textEn }}</span>
+          <small>{{ chunk.intentZh }}</small>
+        </div>
+        <AudioButton :src="chunkAudio(chunk.textEn)" round preload="none" />
       </li>
     </ul>
 
@@ -39,8 +58,11 @@ onMounted(async () => {
     <p v-if="loaded && weak.length === 0" class="empty">还没有累计的薄弱点。</p>
     <ul v-else>
       <li v-for="item in weak" :key="item.key">
-        <span class="say">{{ item.key }}</span>
-        <small>× {{ item.evidenceCount }}</small>
+        <div class="body">
+          <span class="say">{{ item.word }}</span>
+          <small>{{ item.phone }} · 累计 {{ item.count }} 次</small>
+        </div>
+        <AudioButton :src="wordAudio(item.word)" round preload="none" />
       </li>
     </ul>
 
@@ -51,7 +73,7 @@ onMounted(async () => {
 <style scoped>
 .library {
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-2);
 }
 
 h1 {
@@ -68,11 +90,18 @@ ul {
 }
 
 li {
-  display: grid;
-  gap: 2px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
   padding: var(--space-3);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--c-surface);
+}
+
+.body {
+  display: grid;
+  flex: 1;
+  gap: 2px;
 }
 
 .say {
@@ -87,6 +116,9 @@ small,
 
 .empty {
   margin: 0;
+  padding: var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--c-surface);
 }
 
 .failure {

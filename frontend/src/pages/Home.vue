@@ -7,6 +7,8 @@ import { api } from '../lib/api'
 const router = useRouter()
 const starting = ref(false)
 const failure = ref('')
+const level = ref<number>()
+const spokenTodayMs = ref<number>()
 
 // 15-minute mode is three scenes back to back; the queue is what tells Drill which scene follows.
 const LONG_QUEUE = ['daily.greeting', 'dev.standup', 'job.self_intro']
@@ -14,9 +16,11 @@ const LONG_QUEUE = ['daily.greeting', 'dev.standup', 'job.self_intro']
 onMounted(async () => {
   // A failed settings call must not trap the learner on a screen they cannot leave.
   const me = await api
-    .get<{ onboarded: boolean }>('/api/settings')
-    .catch(() => ({ onboarded: true }))
-  if (!me.onboarded) router.replace('/onboard')
+    .get<{ onboarded: boolean; level: number; spokenTodayMs: number }>('/api/settings')
+    .catch(() => null)
+  if (me && !me.onboarded) router.replace('/onboard')
+  level.value = me?.level
+  spokenTodayMs.value = me?.spokenTodayMs
 })
 
 async function start(minutes: 5 | 15) {
@@ -39,14 +43,32 @@ async function start(minutes: 5 | 15) {
 
 <template>
   <section class="home">
-    <h1>今天说两句</h1>
-    <p class="muted">连续两三个场景，比刷一遍更能开口。</p>
-    <button class="primary" type="button" :disabled="starting" @click="start(5)">
-      5 分钟 · 一个场景
+    <header class="head">
+      <h1>今天说两句</h1>
+      <p class="muted">
+        <template v-if="level">
+          档 D{{ level }} · 今天开口 {{ Math.round((spokenTodayMs ?? 0) / 1000) }} 秒
+        </template>
+        <template v-else>连续两三个场景，比刷一遍更能开口。</template>
+      </p>
+    </header>
+
+    <button class="entry primary" type="button" :disabled="starting" @click="start(5)">
+      <span class="entry-text">
+        <strong>5 分钟</strong>
+        <small>一个场景走完听 → 说 → 重说</small>
+      </span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg>
     </button>
-    <button class="secondary" type="button" :disabled="starting" @click="start(15)">
-      15 分钟 · 连续三个
+
+    <button class="entry" type="button" :disabled="starting" @click="start(15)">
+      <span class="entry-text">
+        <strong>15 分钟</strong>
+        <small>连续三个场景，随时可以停</small>
+      </span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg>
     </button>
+
     <p v-if="failure" class="failure">{{ failure }}</p>
   </section>
 </template>
@@ -57,39 +79,72 @@ async function start(minutes: 5 | 15) {
   gap: var(--space-3);
 }
 
+.head {
+  margin-bottom: var(--space-2);
+}
+
 h1 {
   margin: 0;
   font-size: var(--font-title);
 }
 
 .muted {
-  margin: 0 0 var(--space-2);
+  margin: var(--space-1) 0 0;
   color: var(--c-muted);
   font-size: var(--font-small);
 }
 
-.primary,
-.secondary {
-  min-height: var(--tap);
-  border-radius: var(--radius);
+.entry {
+  display: flex;
+  min-height: 88px;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-lg);
+  background: var(--c-surface);
+  color: var(--c-text);
   font-family: inherit;
-  font-size: var(--font-body);
+  text-align: left;
 }
 
-.primary {
-  border: 0;
+.entry-text {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+}
+
+.entry-text strong {
+  font-size: var(--font-title);
+  font-weight: 600;
+}
+
+.entry-text small {
+  color: var(--c-muted);
+  font-size: var(--font-small);
+}
+
+.entry svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.entry.primary {
+  border-color: transparent;
   background: var(--c-primary);
   color: #fff;
 }
 
-.secondary {
-  border: 1px solid var(--c-border);
-  background: var(--c-surface);
-  color: var(--c-text);
+.entry.primary small {
+  color: rgb(255 255 255 / 78%);
 }
 
-.primary:disabled,
-.secondary:disabled {
+.entry:disabled {
   opacity: 0.5;
 }
 

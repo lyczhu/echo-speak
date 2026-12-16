@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 
+import AudioButton from '../components/AudioButton.vue'
 import { api } from '../lib/api'
 
 // One question, three full versions: speed, sentence shape and word difficulty move together.
@@ -45,17 +46,23 @@ async function choose(level: number, skipped = false) {
 
 <template>
   <section class="onboard">
-    <h1>先挑一个听得懂的版本</h1>
-    <p class="hint">
-      三句话意思一样，只是快慢、句长和用词不同。选一句听着不费力的，之后会随你的表现自动调整。
-    </p>
+    <header class="head">
+      <h1>先挑一个听得懂的版本</h1>
+      <p class="hint">
+        三句话意思一样，只是快慢、句长和用词不同。选一句听着不费力的，之后会随你的表现自动调整。
+      </p>
+    </header>
+
     <article v-for="row in rows" :key="row.level" class="card">
-      <audio :src="audioUrl(row.rate, row.sentence)" controls preload="none" />
-      <p class="note">{{ row.note }}</p>
+      <div class="row">
+        <AudioButton :src="audioUrl(row.rate, row.sentence)" round label="试听" />
+        <p class="note">{{ row.note }}</p>
+      </div>
       <button class="pick" type="button" :disabled="busy" @click="choose(row.level)">
         这句能听懂
       </button>
     </article>
+
     <button class="skip" type="button" :disabled="busy" @click="choose(1, true)">
       跳过，从最慢的开始
     </button>
@@ -66,7 +73,7 @@ async function choose(level: number, skipped = false) {
 <style scoped>
 .onboard {
   display: grid;
-  gap: var(--space-4);
+  gap: var(--space-3);
 }
 
 h1 {
@@ -81,33 +88,46 @@ h1 {
   font-size: var(--font-small);
 }
 
+.hint {
+  margin-top: var(--space-1);
+}
+
 .card {
   display: grid;
-  gap: var(--space-2);
+  gap: var(--space-3);
   padding: var(--space-3);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--c-surface);
 }
 
-audio {
-  width: 100%;
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.note {
+  flex: 1;
+  font-size: var(--font-body);
 }
 
 .pick,
 .skip {
-  min-height: var(--tap);
-  border: 0;
-  border-radius: var(--radius);
+  min-height: var(--tap-primary);
+  border-radius: 999px;
   font-family: inherit;
   font-size: var(--font-body);
 }
 
 .pick {
+  border: 0;
   background: var(--c-primary);
   color: #fff;
 }
 
 .skip {
+  min-height: var(--tap);
+  border: 0;
   background: transparent;
   color: var(--c-muted);
 }
