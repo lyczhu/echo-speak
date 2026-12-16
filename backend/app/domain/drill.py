@@ -137,6 +137,28 @@ def retell_ok(transcript: str, reference: str) -> bool:
     return len(wanted & content_words(transcript)) / len(wanted) >= 0.6
 
 
+# An answer that reuses this much of the question without adding content is the learner reading
+# the question back, not answering it.
+ECHO_OVERLAP = 0.8
+ECHO_MAX_NEW_WORDS = 1
+
+
+def echoes_prompt(transcript: str, prompt: str) -> bool:
+    """Whether the transcript is the question read back instead of an answer to it.
+
+    Only the answer turn shows the question, so this is the one place where reading it aloud is
+    possible; a retell is judged by retell_ok because there the text was never visible. Words the
+    question never had are what an answer is made of, so their absence is the real signal.
+    """
+    wanted = content_words(prompt)
+    if not wanted:
+        return False
+    got = content_words(transcript)
+    return (
+        len(wanted & got) / len(wanted) >= ECHO_OVERLAP and len(got - wanted) <= ECHO_MAX_NEW_WORDS
+    )
+
+
 def plan_task(turn_count: int, listen_prompt: str, answer_prompt: str | None = None) -> dict:
     """One session walks listen -> answer -> feedback -> repeat -> settle. When a chunk is due, the
     listening turn replays that chunk while the answer turn still uses the scene's question."""
@@ -144,7 +166,7 @@ def plan_task(turn_count: int, listen_prompt: str, answer_prompt: str | None = N
         return {
             "kind": "listen_retell",
             "promptText": listen_prompt,
-            "hintZh": "先听，然后用一句话复述",
+            "hintZh": "先听，然后说说你听到什么",
         }
     if turn_count == 1:
         return {

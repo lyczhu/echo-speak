@@ -6,7 +6,7 @@ from app.adapters.types import LLMProvider
 from app.domain.prompts import LEVEL_PROFILES, LevelProfile, build_system_prompt
 from app.domain.vocab import introduced_rare, length_ratio
 
-COACH_PROMPT_VERSION = "coach-v2"
+COACH_PROMPT_VERSION = "coach-v3"
 
 
 class FeedbackDraft(BaseModel):
@@ -39,7 +39,7 @@ def analyze_turn(
 ) -> list[FeedbackDraft]:
     user = f"Student sentence: {transcript}"
     if intent:
-        user += f"\nContext: {intent}"
+        user += f"\nThe student is answering: {intent}"
     parsed = llm.json(build_system_prompt(level), user, FeedbackList)
     profile = LEVEL_PROFILES[level]
     for item in parsed.items:

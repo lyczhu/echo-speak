@@ -1,3 +1,4 @@
+from app.adapters.errors import ProviderError
 from app.deps import get_service
 from app.main import app
 
@@ -20,3 +21,22 @@ def test_settings_returns_the_stub(client):
         assert client.get("/api/settings").json()["level"] == 2
     finally:
         app.dependency_overrides.clear()
+
+
+class BoomService:
+    def submit_turn(self, **_kwargs):
+        raise ProviderError("asr", "500", True, "down")
+
+
+def test_a_provider_outage_is_a_503_with_a_readable_message(client):
+    app.dependency_overrides[get_service] = lambda: BoomService()
+    try:
+        response = client.post(
+            "/api/turns",
+            files={"audio": ("clip.wav", b"x" * 2048, "audio/wav")},
+            data={"sessionId": "s", "kind": "speak_answer", "durationMs": "300"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 503
+    assert response.json()["detail"] == "语音服务暂时不可用，请稍后再试"

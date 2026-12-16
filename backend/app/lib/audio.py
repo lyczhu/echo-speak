@@ -1,9 +1,15 @@
+import array
 import subprocess
 import tempfile
 import uuid
 from pathlib import Path
 
 from app.settings import settings
+
+# Peak amplitude (16-bit) below which a clip counts as never spoken into. Microphone noise stays
+# far under it while speech peaks an order of magnitude higher, so one number covers phone mics
+# without needing a per-device calibration.
+SILENCE_PEAK = 500
 
 MIME = {
     "webm": "audio/webm",
@@ -31,6 +37,13 @@ def _run_ffmpeg(data: bytes, ext: str, output_args: list[str]) -> bytes:
         return proc.stdout
     finally:
         src.unlink(missing_ok=True)
+
+
+def peak_of(pcm: bytes) -> int:
+    """Loudest 16-bit sample in raw PCM, which is all it takes to tell silence from speech."""
+    samples = array.array("h")
+    samples.frombytes(pcm[: len(pcm) // 2 * 2])
+    return max((abs(value) for value in samples), default=0)
 
 
 def to_pcm16k(data: bytes, ext: str) -> bytes:

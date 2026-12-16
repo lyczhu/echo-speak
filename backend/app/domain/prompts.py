@@ -48,6 +48,7 @@ Rewrite the single English sentence into a version the student can say out loud 
 9. sayable_version must differ from the student's sentence. If nothing needs changing, return no items at all.
 10. advanced_version may be an empty string and must differ from sayable_version.
 11. reason_zh is the only Chinese field: at most 25 characters.
+12. When the message names the question the student is answering, the sentence is their answer: rewrite the answer only, never the question itself, and keep the answer responsive to it.
 
 Output JSON only:
 {{"items":[{{"type":"grammar|chunk|fluency|pronunciation","severity":"blocking|noticeable|polish","span":"fragment","sayable_version":"...","advanced_version":"","reason_zh":"...","level_tag":"i|i+1|i+2"}}]}}"""

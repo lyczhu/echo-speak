@@ -40,4 +40,4 @@ def test_accepts_a_compliant_rewrite():
         level_tag="i",
     )
     assert enforce_level("I think it is good.", item, LEVEL_PROFILES[2]) == []
-    assert COACH_PROMPT_VERSION == "coach-v2"
+    assert COACH_PROMPT_VERSION == "coach-v3"

@@ -1,10 +1,12 @@
 from pathlib import Path
 
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Scope
 
+from app.adapters.errors import ProviderError
 from app.routes.drill import router as drill_router
 from app.settings import settings
 
@@ -44,6 +46,13 @@ class SPAStaticFiles(StaticFiles):
 @app.get("/api/health")
 def health() -> dict[str, bool]:
     return {"ok": True}
+
+
+# A transcript the provider could not produce is not the learner's fault, and the stack trace of
+# a provider outage is not something the app can show either.
+@app.exception_handler(ProviderError)
+def provider_failure(_request: Request, _exc: ProviderError) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": "语音服务暂时不可用，请稍后再试"})
 
 
 # StaticFiles refuses to mount a directory that does not exist yet, so the audio folder has to

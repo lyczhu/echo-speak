@@ -1,13 +1,37 @@
+from app.adapters.errors import ProviderError
 from app.adapters.types import ASRProvider, AssessmentProvider, LLMProvider, TTSProvider
 from app.db.models import Session as DrillSession
 from app.db.models import naive_utcnow
 from app.db.repo import Repo
 from app.domain.coach import COACH_PROMPT_VERSION, FeedbackDraft, analyze_turn
-from app.domain.drill import SPEED_BY_LEVEL, can_be_repeat_target, pick_prompt, plan_task, retell_ok
+from app.domain.drill import (
+    SPEED_BY_LEVEL,
+    can_be_repeat_target,
+    echoes_prompt,
+    pick_prompt,
+    plan_task,
+    retell_ok,
+)
 from app.domain.level import next_level
 from app.domain.weakness import phoneme_key, pick_phoneme
-from app.lib.audio import store_audio, to_pcm16k
+from app.lib.audio import SILENCE_PEAK, peak_of, store_audio, to_pcm16k
 from app.lib.log import log_provider
+
+# A real answer is tens of kilobytes; below this nothing is decodable and the provider call would
+# fail with a 500 instead of telling the learner the recording was empty.
+MIN_AUDIO_BYTES = 1024
+
+# The provider rejects a clip nobody spoke into; the learner only needs to know it was empty.
+EMPTY_TAKE = "没有录到声音，请再说一次"
+
+
+def _silent(audio: bytes, ext: str) -> bool:
+    """Whether the clip decodes to silence. A clip that will not decode at all is not silent: the
+    failure belongs to the provider then, and saying nothing was recorded would mislead."""
+    try:
+        return peak_of(to_pcm16k(audio, ext)) < SILENCE_PEAK
+    except RuntimeError:
+        return False
 
 
 class DrillService:
@@ -54,6 +78,10 @@ class DrillService:
                 "hintZh": "照着改后的版本再说一遍",
                 "targetText": target,
             }
+        elif turn_count >= 2:
+            # Nothing survived the feedback (a good answer, an echo, or only fragments), so there is
+            # nothing to say back; ending here beats issuing answer turns the learner cannot finish.
+            task = {"kind": "settle", "promptText": "", "hintZh": "这次没有要改的句子"}
         else:
             # The current session is already inserted, so subtract it to get "sessions before this one".
             session_index = (
@@ -67,27 +95,22 @@ class DrillService:
             # A due chunk takes over the listening turn, not the whole session: the five-step loop
             # still runs, and the retell is graded against the chunk that was actually played.
             reference = due[0].text_en if due and turn_count == 0 else prompt_text
-            if turn_count < 2:
-                task = plan_task(turn_count, reference, prompt_text)
-            else:
-                # No blocking item means there is nothing to repeat; one more answer keeps the
-                # loop alive instead of dead-ending the client on a 404.
-                task = {
-                    "kind": "speak_answer",
-                    "promptText": prompt_text,
-                    "hintZh": "再说一句，换种说法",
-                }
+            task = plan_task(turn_count, reference, prompt_text)
             # The scene hint tells the learner what to answer, which only applies once the
             # listening turn is done; that turn keeps its own instruction to retell what was heard.
             if task["kind"] != "listen_retell":
                 task["hintZh"] = hint_zh or task["hintZh"]
             self.repo.update_session_prompt(session_id, reference)
-        audio, mime = self.tts.speak(task["promptText"], rate=SPEED_BY_LEVEL[session.difficulty])
-        path, _ = store_audio(audio, "mp3")
+
+        audio_url = ""
+        if task["promptText"]:
+            audio, _ = self.tts.speak(task["promptText"], rate=SPEED_BY_LEVEL[session.difficulty])
+            path, _ = store_audio(audio, "mp3")
+            audio_url = f"/api/audio/{path.name}"
         return {
             **task,
             "sessionId": session_id,
-            "aiAudioUrl": f"/api/audio/{path.name}",
+            "aiAudioUrl": audio_url,
             "difficulty": session.difficulty,
         }
 
@@ -98,6 +121,8 @@ class DrillService:
         session = self.repo.find_session(session_id)
         if session is None:
             raise ValueError(f"unknown session {session_id}")
+        if len(audio) < MIN_AUDIO_BYTES:
+            raise ValueError(EMPTY_TAKE)
         path, mime = store_audio(audio, ext)
         # The repeat target is whatever the server told the learner to say; accepting it from the
         # request would let a client grade itself against a sentence of its own choosing.
@@ -108,12 +133,24 @@ class DrillService:
         with log_provider(
             self.repo.s, provider=self.asr.name, model=self.asr.model, input_units=len(audio)
         ):
-            asr_result = self.asr.transcribe(audio, ext=ext, hotwords=self.hotwords)
+            try:
+                asr_result = self.asr.transcribe(audio, ext=ext, hotwords=self.hotwords)
+            except ProviderError as exc:
+                # A held button sends a valid container with nothing in it, which the provider
+                # answers with an error; the learner has to hear that as "try again", not as a
+                # server fault.
+                if _silent(audio, ext):
+                    raise ValueError(EMPTY_TAKE) from exc
+                raise
 
         assessment = None
         pitch = None
         if kind == "repeat_after":
             pcm = to_pcm16k(audio, ext)
+            # The assessment would happily score silence; the turn is only worth recording if
+            # something was said into it.
+            if peak_of(pcm) < SILENCE_PEAK:
+                raise ValueError(EMPTY_TAKE)
             with log_provider(
                 self.repo.s,
                 provider=self.assessment.name,
@@ -134,6 +171,7 @@ class DrillService:
         drafts: list[FeedbackDraft] = []
         pending = False
         retell = None
+        echo = False
         if kind == "listen_retell":
             # Retelling is a comprehension check, not a correction: it is judged against the prompt
             # the server served, and a miss becomes the one blocking item the repeat turn works on.
@@ -154,17 +192,25 @@ class DrillService:
                 if session.difficulty > 1:
                     self._drop_session_level(session, "retell failed")
         else:
-            try:
-                with log_provider(
-                    self.repo.s,
-                    provider=self.llm.name,
-                    model=self.llm.model,
-                    prompt_version=COACH_PROMPT_VERSION,
-                ):
-                    drafts = analyze_turn(asr_result.text, level, self.llm)
-            except Exception:  # noqa: BLE001
-                # The audio and transcript are still worth keeping: analysis can be re-run offline.
-                pending = True
+            # The question is what the answer has to answer; without it the coach rewrites whatever
+            # it is handed, including the question itself when the learner reads it back.
+            question = (session.prompt_text or "") if kind == "speak_answer" else ""
+            if question and echoes_prompt(asr_result.text, question):
+                # Reading the question is a failed attempt, not a sentence to rewrite: no coach call,
+                # no feedback item, and no repeat target to work on.
+                echo = True
+            else:
+                try:
+                    with log_provider(
+                        self.repo.s,
+                        provider=self.llm.name,
+                        model=self.llm.model,
+                        prompt_version=COACH_PROMPT_VERSION,
+                    ):
+                        drafts = analyze_turn(asr_result.text, level, self.llm, intent=question)
+                except Exception:  # noqa: BLE001
+                    # The audio and transcript are still worth keeping: analysis can be re-run offline.
+                    pending = True
 
         pronounced = (
             [
@@ -242,6 +288,10 @@ class DrillService:
             # show what was said once the learner has retold.
             "targetText": target_text,
             "retellOk": retell,
+            "echo": echo,
+            # What the repeat turn would ask for, so the client can finish a session that has
+            # nothing left to fix instead of calling for another turn.
+            "repeatTarget": self.repo.repeat_target(session_id),
             "assessment": assessment.model_dump() if assessment else None,
             "analyzePending": pending,
             "feedback": [
