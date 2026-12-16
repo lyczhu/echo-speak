@@ -1,10 +1,10 @@
 from fastapi import Depends
 from sqlalchemy.orm import Session
 
-from app.adapters.asr import QwenAudioASR
-from app.adapters.assessment import SoeAssessment
-from app.adapters.llm import DeepSeekLLM
-from app.adapters.tts import EdgeTTS
+from app.adapters.asr import AudioASR
+from app.adapters.assessment import PronunciationAssessment
+from app.adapters.llm import ChatLLM
+from app.adapters.tts import OnlineTTS
 from app.db.repo import Repo
 from app.db.session import get_db
 from app.services.drill_service import DrillService
@@ -21,10 +21,10 @@ HOTWORDS = [
     "nginx",
 ]
 
-asr = QwenAudioASR()
-assessment = SoeAssessment()
-tts = EdgeTTS()
-llm = DeepSeekLLM()
+asr = AudioASR()
+assessment = PronunciationAssessment()
+tts = OnlineTTS()
+llm = ChatLLM()
 
 
 def get_service(db: Session = Depends(get_db)) -> DrillService:

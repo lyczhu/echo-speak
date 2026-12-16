@@ -9,11 +9,16 @@ from app.settings import settings
 TIMEOUT_SECONDS = 30
 
 
-class DeepSeekLLM:
+class ChatLLM:
     name = "llm"
 
     def __init__(self) -> None:
         self.model = settings.llm_model
+        # Sent only when configured: the field is vendor-specific, so an empty setting has to keep
+        # it out of the request for other OpenAI-compatible endpoints.
+        self.extra_body = (
+            {"thinking": {"type": settings.llm_thinking}} if settings.llm_thinking else {}
+        )
         self._client: OpenAI | None = None
 
     @property
@@ -22,7 +27,7 @@ class DeepSeekLLM:
         # key only breaks the feature that needs it, not app startup.
         if self._client is None:
             self._client = OpenAI(
-                api_key=settings.require("deepseek_api_key"),
+                api_key=settings.require("llm_api_key"),
                 base_url=settings.llm_base_url,
                 timeout=TIMEOUT_SECONDS,
             )
@@ -37,6 +42,7 @@ class DeepSeekLLM:
                     messages=messages,
                     temperature=temperature,
                     response_format={"type": "json_object"},
+                    **({"extra_body": self.extra_body} if self.extra_body else {}),
                 )
                 content = resp.choices[0].message.content or ""
                 start, end = content.find("{"), content.rfind("}")

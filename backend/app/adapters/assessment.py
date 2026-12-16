@@ -13,9 +13,6 @@ from app.adapters.errors import ProviderError, to_provider_error
 from app.adapters.types import Phoneme, SentenceAssessment, WordAssessment
 from app.settings import settings
 
-HOST = "soe.cloud.tencent.com"
-PATH = "/soe/api"
-ENGINE_EN = "16k_en"
 REC_MODE_STREAM = 0
 VOICE_FORMAT_PCM = 0
 # 40 ms packets: 1280 bytes of 16 kHz / 16-bit mono. The service also keeps waiting for audio
@@ -46,7 +43,7 @@ def signed_url(
         "timestamp": ts,
         "expired": ts + 3600,
         "nonce": nonce or random.randint(1, 10**9 - 1),
-        "server_engine_type": ENGINE_EN,
+        "server_engine_type": settings.assessment_engine,
         "voice_id": voice_id or uuid.uuid4().hex,
         "voice_format": VOICE_FORMAT_PCM,
         "eval_mode": eval_mode,
@@ -55,14 +52,16 @@ def signed_url(
         "ref_text": ref_text,
         "score_coeff": SCORE_COEFF,
     }
-    # The signature covers path plus the sorted query left raw; only the outgoing URL is
-    # encoded. Leaving '+' and '=' literal in the signature causes intermittent auth errors.
-    origin = f"{HOST}{PATH}/{app_id}?" + "&".join(f"{k}={params[k]}" for k in sorted(params))
+    # The signature covers host plus path plus the sorted query left raw; only the outgoing URL
+    # is encoded. Leaving '+' and '=' literal in the signature causes intermittent auth errors.
+    origin = f"{settings.assessment_host}{settings.assessment_path}/{app_id}?" + "&".join(
+        f"{k}={params[k]}" for k in sorted(params)
+    )
     params["signature"] = base64.b64encode(
         hmac.new(secret_key.encode(), origin.encode(), hashlib.sha1).digest()
     ).decode()
     query = "&".join(f"{k}={urllib.parse.quote(str(v), safe='')}" for k, v in params.items())
-    return f"wss://{HOST}{PATH}/{app_id}?{query}"
+    return f"wss://{settings.assessment_host}{settings.assessment_path}/{app_id}?{query}"
 
 
 def chunks(pcm: bytes, size: int = CHUNK_BYTES) -> list[bytes]:
@@ -109,9 +108,9 @@ def normalize_soe(payload: dict) -> SentenceAssessment:
 
 def _assess_once(pcm: bytes, ref_text: str) -> dict:
     url = signed_url(
-        secret_id=settings.require("tencent_secret_id"),
-        secret_key=settings.require("tencent_secret_key"),
-        app_id=settings.require("tencent_app_id"),
+        secret_id=settings.require("assessment_secret_id"),
+        secret_key=settings.require("assessment_secret_key"),
+        app_id=settings.require("assessment_app_id"),
         ref_text=ref_text,
         # Sentence mode: word mode (4) drops the stream when ref_text has more than one word,
         # and the repeat turn is always a whole sentence.
@@ -127,29 +126,32 @@ def _assess_once(pcm: bytes, ref_text: str) -> dict:
             raw = ws.recv()
             if not raw:
                 raise ProviderError(
-                    "tencent-soe", "closed", False, "connection closed before a final result"
+                    "assessment", "closed", False, "connection closed before a final result"
                 )
             payload = json.loads(raw)
             if payload.get("code"):
                 raise to_provider_error(
-                    "tencent-soe", {"code": payload["code"], "message": payload.get("message")}
+                    "assessment", {"code": payload["code"], "message": payload.get("message")}
                 )
             if payload.get("final") == 1:
                 return payload
     except websocket.WebSocketTimeoutException as exc:
         raise to_provider_error(
-            "tencent-soe", {"code": "timeout", "message": "no final result in 30 s"}
+            "assessment", {"code": "timeout", "message": "no final result in 30 s"}
         ) from exc
     except (websocket.WebSocketException, OSError) as exc:
         # The service drops the socket on unusable input (an over-long clip, a bad ref_text).
-        raise ProviderError("tencent-soe", "socket", True, str(exc)[:200]) from exc
+        raise ProviderError("assessment", "socket", True, str(exc)[:200]) from exc
     finally:
         ws.close()
 
 
-class SoeAssessment:
-    name = "tencent-soe"
-    model = ENGINE_EN
+class PronunciationAssessment:
+    name = "assessment"
+
+    @property
+    def model(self) -> str:
+        return settings.assessment_engine
 
     def assess_sentence(self, pcm: bytes, ref_text: str) -> SentenceAssessment:
         return normalize_soe(_assess_once(pcm, ref_text))

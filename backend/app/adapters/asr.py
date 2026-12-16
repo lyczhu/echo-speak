@@ -10,11 +10,12 @@ from app.settings import settings
 TIMEOUT_SECONDS = 60
 
 
-class QwenAudioASR:
-    name = "qwen-audio-asr"
+class AudioASR:
+    name = "asr"
 
     def __init__(self) -> None:
         self.model = settings.asr_model
+        self.url = f"{settings.asr_base_url}{settings.asr_path}"
 
     def transcribe(self, audio: bytes, *, ext: str, hotwords: list[str] | None = None) -> ASRResult:
         # The endpoint takes mp3 or wav while browsers record webm or mp4, so anything else is
@@ -52,20 +53,16 @@ class QwenAudioASR:
 
         try:
             resp = httpx.post(
-                f"{settings.asr_base_url}/services/aigc/multimodal-generation/generation",
-                headers={"Authorization": f"Bearer {settings.require('qwen_api_key')}"},
+                self.url,
+                headers={"Authorization": f"Bearer {settings.require('asr_api_key')}"},
                 json=payload,
                 timeout=TIMEOUT_SECONDS,
             )
         except httpx.HTTPError as exc:
-            raise to_provider_error(
-                "qwen-audio-asr", {"code": "network", "message": str(exc)}
-            ) from exc
+            raise to_provider_error("asr", {"code": "network", "message": str(exc)}) from exc
 
         if resp.status_code != 200:
-            raise to_provider_error(
-                "qwen-audio-asr", {"status": resp.status_code, "message": resp.text[:300]}
-            )
+            raise to_provider_error("asr", {"status": resp.status_code, "message": resp.text[:300]})
 
         sentence = (resp.json() or {}).get("sentence") or {}
         # Word timings come back without a confidence and nothing reads them, so only the

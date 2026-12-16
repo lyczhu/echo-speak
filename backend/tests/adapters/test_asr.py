@@ -1,13 +1,13 @@
 import pytest
 
-from app.adapters.asr import QwenAudioASR
+from app.adapters.asr import AudioASR
 from app.adapters.errors import ProviderError
 from app.settings import settings
 
 
 @pytest.fixture(autouse=True)
 def fake_api_key(monkeypatch):
-    monkeypatch.setattr(settings, "qwen_api_key", "test-key")
+    monkeypatch.setattr(settings, "asr_api_key", "test-key")
 
 
 def test_sends_base64_audio_and_weighted_hotwords(monkeypatch):
@@ -32,9 +32,7 @@ def test_sends_base64_audio_and_weighted_hotwords(monkeypatch):
         return FakeResponse()
 
     monkeypatch.setattr("app.adapters.asr.httpx.post", fake_post)
-    result = QwenAudioASR().transcribe(
-        b"fake-mp3", ext="mp3", hotwords=["readiness probe", "nginx"]
-    )
+    result = AudioASR().transcribe(b"fake-mp3", ext="mp3", hotwords=["readiness probe", "nginx"])
 
     assert result.text == "deploy the readiness probe"
     assert result.words == []
@@ -57,5 +55,5 @@ def test_5xx_is_retryable(monkeypatch):
 
     monkeypatch.setattr("app.adapters.asr.httpx.post", lambda *a, **k: FakeResponse())
     with pytest.raises(ProviderError) as info:
-        QwenAudioASR().transcribe(b"x", ext="mp3")
+        AudioASR().transcribe(b"x", ext="mp3")
     assert info.value.retryable is True

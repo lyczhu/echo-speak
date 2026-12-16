@@ -6,7 +6,6 @@ import edge_tts
 
 from app.settings import settings
 
-VOICE = "en-US-AriaNeural"  # US female voice;
 ATTEMPTS = 3
 
 
@@ -25,11 +24,11 @@ def _run(coro):
         return pool.submit(asyncio.run, coro).result()
 
 
-class EdgeTTS:
-    name = "edge-tts"
+class OnlineTTS:
+    name = "tts"
 
     def speak(self, text: str, *, rate: float = 1.0) -> tuple[bytes, str]:
-        key = hashlib.sha1(f"{text}|{VOICE}|{rate}".encode()).hexdigest()
+        key = hashlib.sha1(f"{text}|{settings.tts_voice}|{rate}".encode()).hexdigest()
         cache = settings.data_dir / "tts" / f"{key}.mp3"
         cache.parent.mkdir(parents=True, exist_ok=True)
         if cache.exists():
@@ -43,7 +42,7 @@ class EdgeTTS:
         last: Exception | None = None
         for attempt in range(ATTEMPTS):
             try:
-                communicate = edge_tts.Communicate(text, VOICE, rate=rate)
+                communicate = edge_tts.Communicate(text, settings.tts_voice, rate=rate)
                 chunks = [
                     chunk["data"]
                     async for chunk in communicate.stream()

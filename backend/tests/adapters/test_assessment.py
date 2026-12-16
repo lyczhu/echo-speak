@@ -1,7 +1,18 @@
 from app.adapters.assessment import chunks, normalize_soe, signed_url
+from app.settings import settings
+
+# The reference signature is computed over these endpoint values, so they are pinned here rather
+# than read from whatever .env the machine happens to have.
+ENDPOINT = {
+    "assessment_host": "soe.cloud.tencent.com",
+    "assessment_path": "/soe/api",
+    "assessment_engine": "16k_en",
+}
 
 
-def test_signature_matches_the_reference_vector():
+def test_signature_matches_the_reference_vector(monkeypatch):
+    for name, value in ENDPOINT.items():
+        monkeypatch.setattr(settings, name, value)
     url = signed_url(
         secret_id="AKIDtest",
         secret_key="test-key",

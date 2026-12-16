@@ -6,7 +6,8 @@ from openai import APIStatusError
 from pydantic import BaseModel
 
 from app.adapters.errors import ProviderError
-from app.adapters.llm import DeepSeekLLM
+from app.adapters.llm import ChatLLM
+from app.settings import settings
 
 
 class Answer(BaseModel):
@@ -17,10 +18,12 @@ class FakeClient:
     def __init__(self, *contents: str) -> None:
         self.contents = list(contents)
         self.temperatures: list[float] = []
+        self.calls: list[dict] = []
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
     def _create(self, **kwargs) -> SimpleNamespace:
         self.temperatures.append(kwargs["temperature"])
+        self.calls.append(kwargs)
         message = SimpleNamespace(content=self.contents.pop(0))
         return SimpleNamespace(choices=[SimpleNamespace(message=message)])
 
@@ -37,8 +40,8 @@ class BusyClient:
         )
 
 
-def build(*contents: str) -> tuple[DeepSeekLLM, FakeClient]:
-    llm = DeepSeekLLM()
+def build(*contents: str) -> tuple[ChatLLM, FakeClient]:
+    llm = ChatLLM()
     fake = FakeClient(*contents)
     llm._client = fake
     return llm, fake
@@ -48,6 +51,22 @@ def test_retries_once_with_zero_temperature():
     llm, fake = build("sorry, no json here", '{"text": "ok"}')
     assert llm.json("system", "user", Answer).text == "ok"
     assert fake.temperatures == [0.2, 0.0]
+
+
+def test_thinking_is_switched_off_when_configured(monkeypatch):
+    monkeypatch.setattr(settings, "llm_thinking", "disabled")
+    llm, fake = build('{"text": "ok"}')
+    llm.json("system", "user", Answer)
+    assert fake.calls[0]["extra_body"] == {"thinking": {"type": "disabled"}}
+
+
+def test_thinking_field_is_omitted_when_unset(monkeypatch):
+    # Other OpenAI-compatible vendors reject or mishandle the field, so an empty setting has to
+    # leave it out of the request entirely.
+    monkeypatch.setattr(settings, "llm_thinking", "")
+    llm, fake = build('{"text": "ok"}')
+    llm.json("system", "user", Answer)
+    assert "extra_body" not in fake.calls[0]
 
 
 def test_extracts_json_surrounded_by_prose():
@@ -64,7 +83,7 @@ def test_invalid_output_twice_is_not_retryable():
 
 
 def test_http_status_keeps_its_retryable_flag():
-    llm = DeepSeekLLM()
+    llm = ChatLLM()
     llm._client = BusyClient(503)
     with pytest.raises(ProviderError) as info:
         llm.json("system", "user", Answer)
