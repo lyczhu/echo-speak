@@ -26,9 +26,9 @@ const label = computed(() => LABELS[props.item.severity] ?? props.item.severity)
 
 <style scoped>
 .card {
-  padding: var(--space-3);
+  padding: var(--space-4);
   border-left: 3px solid var(--c-primary);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--c-surface);
 }
 
@@ -42,7 +42,8 @@ const label = computed(() => LABELS[props.item.severity] ?? props.item.severity)
 
 .say {
   margin: 0 0 var(--space-1);
-  font-size: var(--font-body);
+  font-size: var(--font-title);
+  line-height: 1.4;
 }
 
 .why {

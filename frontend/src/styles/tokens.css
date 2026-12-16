@@ -8,6 +8,7 @@
   --c-border: #e3e6ea;
   --c-primary: #2f6fed;
   --c-danger: #d93b3b;
+  --c-success: #1f9d55;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -20,9 +21,14 @@
   /* Auxiliary text only (hints, reasons); never use on inputs. */
   --font-small: 14px;
   --font-title: 20px;
+  /* The sentence the learner has to say out loud; read at arm's length, so larger than a title. */
+  --font-sayable: 26px;
 
   --tap: 44px;
+  /* Primary controls are 56px: one-handed use needs a target well above the 44px floor. */
+  --tap-primary: 56px;
   --radius: 12px;
+  --radius-lg: 16px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 }

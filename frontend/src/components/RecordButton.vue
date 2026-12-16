@@ -3,7 +3,7 @@ import { onUnmounted, ref } from 'vue'
 
 import { createRecorder } from '../lib/recorder'
 
-const props = defineProps<{ disabled?: boolean }>()
+const props = defineProps<{ disabled?: boolean; quiet?: boolean }>()
 const emit = defineEmits<{ recorded: [{ blob: Blob; ext: string; ms: number }] }>()
 
 const recorder = createRecorder()
@@ -52,7 +52,7 @@ onUnmounted(() => {
   <div class="recorder">
     <button
       class="record"
-      :class="{ live: recording }"
+      :class="{ live: recording, quiet: props.quiet && !recording }"
       :disabled="disabled"
       type="button"
       @click="toggle"
@@ -70,8 +70,8 @@ onUnmounted(() => {
 
 .record {
   width: 100%;
-  min-height: var(--tap);
-  padding: var(--space-4);
+  min-height: var(--tap-primary);
+  padding: 0 var(--space-4);
   border: 0;
   border-radius: 999px;
   background: var(--c-primary);
@@ -82,6 +82,12 @@ onUnmounted(() => {
 
 .record.live {
   background: var(--c-danger);
+}
+
+.record.quiet {
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  color: var(--c-text);
 }
 
 .record:disabled {

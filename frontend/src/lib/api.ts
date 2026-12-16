@@ -8,8 +8,20 @@ export class ApiError extends Error {
   }
 }
 
+// The API reports failures as {"detail": "..."}, which would otherwise be shown to the learner as
+// a raw JSON envelope; anything else is passed through unchanged.
+export function errorMessage(body: string, fallback: string): string {
+  try {
+    const parsed = JSON.parse(body) as { detail?: unknown }
+    if (typeof parsed?.detail === 'string') return parsed.detail
+  } catch {
+    // not JSON, show it as it came
+  }
+  return body || fallback
+}
+
 async function parse<T>(res: Response): Promise<T> {
-  if (!res.ok) throw new ApiError(res.status, await res.text())
+  if (!res.ok) throw new ApiError(res.status, errorMessage(await res.text(), res.statusText))
   return (await res.json()) as T
 }
 
