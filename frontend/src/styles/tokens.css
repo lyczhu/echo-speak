@@ -30,7 +30,9 @@
   --radius: 12px;
   --radius-lg: 16px;
   --safe-top: env(safe-area-inset-top, 0px);
-  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  /* A vendor may report an oversized inset; clamping keeps the bottom bar from being pushed off
+     screen by a bogus value. */
+  --safe-bottom: min(env(safe-area-inset-bottom, 0px), 40px);
 }
 
 *,
