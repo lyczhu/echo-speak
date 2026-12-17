@@ -9,9 +9,18 @@ would never accumulate.
 """
 
 import re
+from dataclasses import dataclass
 from typing import Literal
 
 WeaknessKind = Literal["phoneme", "missing_chunk", "grammar_pattern", "fluency"]
+
+
+@dataclass(frozen=True)
+class WeaknessHint:
+    kind: str
+    key: str
+    count: int
+
 
 # A word scoring under this was not pronounced wrong so much as not said at all, which is a
 # vocabulary problem and belongs in the chunk library rather than in a phoneme count.

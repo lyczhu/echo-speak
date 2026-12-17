@@ -1,5 +1,7 @@
 from typing import TypedDict
 
+from app.domain.weakness import WeaknessHint
+
 
 class LevelProfile(TypedDict):
     description: str
@@ -30,8 +32,16 @@ LEVEL_PROFILES: dict[int, LevelProfile] = {
 }
 
 
-def build_system_prompt(level: int) -> str:
+def build_system_prompt(level: int, weaknesses: list[WeaknessHint] | None = None) -> str:
     profile = LEVEL_PROFILES[level]
+    recurring = [
+        hint for hint in (weaknesses or []) if hint.kind in ("missing_chunk", "grammar_pattern")
+    ]
+    weakness_block = ""
+    if recurring:
+        lines = ["Known recurring weaknesses (reported at least 3 times):"]
+        lines += [f"- {hint.kind}: {hint.key} ({hint.count} times)" for hint in recurring]
+        weakness_block = "\n".join(lines) + "\n\n"
     return f"""You are an English speaking coach. The student is {profile["description"]}
 
 Rewrite the single English sentence into a version the student can say out loud right now.
@@ -51,7 +61,7 @@ Rewrite the single English sentence into a version the student can say out loud 
 12. When the message names the question the student is answering, the sentence is their answer: rewrite the answer only, never the question itself, and keep the answer responsive to it.
 13. sayable_version is the final version of that sentence: fold every improvement into it (word order, articles, please, question mark). Never return two items that are two versions of the same sentence; when a politeness or punctuation fix belongs to the same sentence, merge it into that sentence. Each reason_zh must describe a change visible in its own sayable_version, because the repeat turn only says the blocking sentence.
 
-Output JSON only:
+{weakness_block}Output JSON only:
 {{"items":[{{"type":"grammar|chunk|fluency|pronunciation","severity":"blocking|noticeable|polish","span":"fragment","sayable_version":"...","advanced_version":"","reason_zh":"...","level_tag":"i|i+1|i+2"}}]}}"""
 
 

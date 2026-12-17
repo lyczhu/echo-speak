@@ -3,10 +3,12 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.adapters.types import LLMProvider
+from app.domain.drill import can_be_repeat_target
 from app.domain.prompts import LEVEL_PROFILES, LevelProfile, build_hint_prompt, build_system_prompt
 from app.domain.vocab import introduced_rare, length_ratio
+from app.domain.weakness import WeaknessHint, normalize_text
 
-COACH_PROMPT_VERSION = "coach-v4"
+COACH_PROMPT_VERSION = "coach-v5"
 HINT_PROMPT_VERSION = "hint-v1"
 
 
@@ -45,16 +47,43 @@ def enforce_level(original: str, item: FeedbackDraft, profile: LevelProfile) -> 
 
 
 def analyze_turn(
-    transcript: str, level: int, llm: LLMProvider, intent: str = ""
+    transcript: str,
+    level: int,
+    llm: LLMProvider,
+    intent: str = "",
+    weaknesses: list[WeaknessHint] | None = None,
 ) -> list[FeedbackDraft]:
     user = f"Student sentence: {transcript}"
     if intent:
         user += f"\nThe student is answering: {intent}"
-    parsed = llm.json(build_system_prompt(level), user, FeedbackList)
+    parsed = llm.json(build_system_prompt(level, weaknesses), user, FeedbackList)
     profile = LEVEL_PROFILES[level]
     for item in parsed.items:
         # A blocking item without a span cannot drive the repeat turn, so it is demoted.
         if item.severity == "blocking" and not item.span:
             item.severity = "noticeable"
     kept = [item for item in parsed.items if not enforce_level(transcript, item, profile)]
-    return kept[:2]
+    kept = kept[:2]
+
+    recurring = next(
+        (hint for hint in (weaknesses or []) if hint.kind == "missing_chunk" and hint.count >= 3),
+        None,
+    )
+    if (
+        recurring
+        and can_be_repeat_target(recurring.key)
+        and normalize_text(transcript) != recurring.key
+        and not any(item.type == "chunk" and item.severity == "blocking" for item in kept)
+    ):
+        blocking = [item for item in kept if item.severity == "blocking"][:1]
+        readable = recurring.key[:1].upper() + recurring.key[1:]
+        injected = FeedbackDraft(
+            type="chunk",
+            severity="noticeable",
+            span=recurring.key,
+            sayable_version=readable,
+            reason_zh=f"这个说法已经错过 {recurring.count} 次",
+            level_tag="i",
+        )
+        kept = (blocking + [injected])[:2]
+    return kept

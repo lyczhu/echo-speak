@@ -17,7 +17,7 @@ from app.db.models import Session as DrillSession
 from app.domain.drill import can_be_repeat_target
 from app.domain.level import ExpressionSession
 from app.domain.sm2 import Sm2State, review
-from app.domain.weakness import WeaknessKind
+from app.domain.weakness import WeaknessHint, WeaknessKind
 from app.lib.time import local_day_start_utc, to_local
 
 
@@ -215,6 +215,15 @@ class Repo:
     def list_weakness(self) -> list[Weakness]:
         return list(self.s.scalars(select(Weakness).order_by(Weakness.evidence_count.desc())).all())
 
+    def recurring_weaknesses(self, min_count: int = 3, limit: int = 3) -> list[WeaknessHint]:
+        rows = self.s.scalars(
+            select(Weakness)
+            .where(Weakness.evidence_count >= min_count)
+            .order_by(Weakness.evidence_count.desc(), Weakness.key.asc())
+            .limit(limit)
+        ).all()
+        return [WeaknessHint(kind=row.kind, key=row.key, count=row.evidence_count) for row in rows]
+
     # level
     def insert_level_event(self, **fields: object) -> None:
         self.s.add(LevelEvent(**fields))
@@ -222,6 +231,19 @@ class Repo:
 
     def level_history(self) -> list[LevelEvent]:
         return list(self.s.scalars(select(LevelEvent).order_by(LevelEvent.created_at.desc())).all())
+
+    def session_had_listening_drop(self, session_id: str) -> bool:
+        """Whether an in-session signal already moved the listening level for this session."""
+        statement = (
+            select(func.count())
+            .select_from(LevelEvent)
+            .where(
+                LevelEvent.session_id == session_id,
+                LevelEvent.dimension == "listening",
+                LevelEvent.source == "auto",
+            )
+        )
+        return int(self.s.scalar(statement) or 0) > 0
 
     def get_user(self) -> User | None:
         return self.s.get(User, "local")

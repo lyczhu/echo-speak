@@ -21,7 +21,7 @@ from app.domain.drill import (
     retell_ok,
 )
 from app.domain.level import next_level, next_speaking_level
-from app.domain.weakness import phoneme_key, pick_phoneme
+from app.domain.weakness import normalize_text, phoneme_key, pick_phoneme
 from app.lib.audio import (
     EMPTY_TAKE,
     MIN_AUDIO_BYTES,
@@ -244,6 +244,7 @@ class DrillService:
             target_text = session.prompt_text
             retell = retell_ok(asr_result.text, target_text or "")
             if not retell:
+                self.repo.bump_weakness("fluency", "retell_miss")
                 drafts = [
                     FeedbackDraft(
                         type="fluency",
@@ -277,7 +278,15 @@ class DrillService:
                         model=self.llm.model,
                         prompt_version=COACH_PROMPT_VERSION,
                     ):
-                        drafts = analyze_turn(asr_result.text, level, self.llm, intent=question)
+                        drafts = analyze_turn(
+                            asr_result.text,
+                            level,
+                            self.llm,
+                            intent=question,
+                            weaknesses=self.repo.recurring_weaknesses()
+                            if kind == "speak_answer"
+                            else [],
+                        )
                 except Exception:  # noqa: BLE001
                     # The audio and transcript are still worth keeping: analysis can be re-run offline.
                     pending = True
@@ -345,6 +354,10 @@ class DrillService:
         )
         if pitch:
             self.repo.bump_weakness("phoneme", phoneme_key(*pitch))
+        if kind == "repeat_after" and target_text and not retell_ok(asr_result.text, target_text):
+            # The learner had the sentence in front of them and still could not say it back;
+            # that is a missing phrase, not a pronunciation miss.
+            self.repo.bump_weakness("missing_chunk", normalize_text(target_text))
         # A clean repeat is what earns a chunk; storing it on every turn would fill the library
         # with sentences the learner never managed to say. The content check matters because the
         # assessment compares the audio to ref_text even when the learner said something else.
@@ -411,7 +424,7 @@ class DrillService:
         before = session.difficulty
         session.difficulty = before - 1
         session.misses = 0
-        self.repo.s.commit()
+        self.repo.update_listening_level(session.difficulty)
         self.repo.insert_level_event(
             dimension="listening",
             from_level=before,
@@ -442,16 +455,20 @@ class DrillService:
         # The end-of-session pass is where two good sessions in a row earn a level up.
         user = self.repo.ensure_user()
         current = user.listening_level
-        level, reason = next_level(current, self.repo.recent_retell_rates(2))
-        if reason != "none" and level != current:
-            self.repo.update_listening_level(level)
-            self.repo.insert_level_event(
-                dimension="listening",
-                from_level=current,
-                to_level=level,
-                source="auto",
-                reason=reason,
-            )
+        if self.repo.session_had_listening_drop(session_id):
+            # The same session must not lower the level a second time at finish.
+            level = current
+        else:
+            level, reason = next_level(current, self.repo.recent_retell_rates(2))
+            if reason != "none" and level != current:
+                self.repo.update_listening_level(level)
+                self.repo.insert_level_event(
+                    dimension="listening",
+                    from_level=current,
+                    to_level=level,
+                    source="auto",
+                    reason=reason,
+                )
 
         speaking = user.speaking_level
         speaking_level, speaking_reason = next_speaking_level(
@@ -475,7 +492,7 @@ class DrillService:
                 {"textEn": row.text_en, "intentZh": row.intent_zh} for row in self.repo.due_chunks()
             ],
             "weak": [
-                {"key": row.key, "evidenceCount": row.evidence_count}
+                {"kind": row.kind, "key": row.key, "evidenceCount": row.evidence_count}
                 for row in self.repo.list_weakness()
             ],
         }

@@ -6,7 +6,13 @@ import { api } from '../lib/api'
 import { describeWeak } from '../lib/weak'
 
 type Chunk = { textEn: string; intentZh: string }
-type WeakView = { key: string; word: string; phone: string; count: number }
+type WeakView = {
+  key: string
+  word: string
+  phone: string
+  count: number
+  speakable: boolean
+}
 
 const due = ref<Chunk[]>([])
 const weak = ref<WeakView[]>([])
@@ -24,13 +30,14 @@ function wordAudio(word: string): string {
 
 onMounted(async () => {
   try {
-    const data = await api.get<{ due: Chunk[]; weak: { key: string; evidenceCount: number }[] }>(
-      '/api/library',
-    )
+    const data = await api.get<{
+      due: Chunk[]
+      weak: { kind: string; key: string; evidenceCount: number }[]
+    }>('/api/library')
     due.value = data.due
     weak.value = data.weak.map((item) => ({
       key: item.key,
-      ...describeWeak(item.key, item.evidenceCount),
+      ...describeWeak(item.kind, item.key, item.evidenceCount),
     }))
   } catch (err) {
     failure.value = (err as Error).message
@@ -65,7 +72,7 @@ onMounted(async () => {
           <span class="say">{{ item.word }}</span>
           <small>{{ item.phone }} · 累计 {{ item.count }} 次</small>
         </div>
-        <AudioButton :src="wordAudio(item.word)" round preload="none" />
+        <AudioButton v-if="item.speakable" :src="wordAudio(item.word)" round preload="none" />
       </li>
     </ul>
 

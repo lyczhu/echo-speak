@@ -170,7 +170,11 @@ def test_repeat_after_uses_the_server_side_target(db_session):
     assert len(result["feedback"]) <= 2
     assert result["feedback"][0]["type"] == "pronunciation"
     # The key names the reference word and the phone position, never the recognized phone.
-    assert service.library()["weak"] == [{"key": "think#0", "evidenceCount": 1}]
+    # The same take also missed the target content, so both weaknesses are recorded.
+    assert sorted((item["kind"], item["key"]) for item in service.library()["weak"]) == [
+        ("missing_chunk", "i think it is fine"),
+        ("phoneme", "think#0"),
+    ]
 
 
 def test_speak_answer_skips_assessment(db_session):
@@ -561,6 +565,8 @@ def test_two_misunderstandings_drop_the_session_level(db_session):
     assert session.difficulty == 3
     service.report_misunderstood(session.id)
     assert session.difficulty == 2
+    # The drop has to stick for the next session, not just this one.
+    assert service.repo.ensure_user().listening_level == 2
 
 
 def test_llm_failure_still_saves_the_turn(db_session):
@@ -873,3 +879,129 @@ def test_a_tts_outage_returns_a_text_task(db_session):
     assert task["audioUnavailable"] is True
     assert task["aiAudioUrl"] == ""
     assert task["promptText"]
+
+
+class WrongASR(FakeASR):
+    def transcribe(self, audio, *, ext, hotwords=None):
+        return ASRResult(text="I really do not know this")
+
+
+def test_a_failed_retell_records_a_fluency_weakness(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), WrongASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    session = service.start_session("daily.greeting")
+    service.next_task(session.id)
+
+    service.submit_turn(
+        session_id=session.id, kind="listen_retell", audio=FAKE_AUDIO, ext="wav", duration_ms=4000
+    )
+    assert [(row.kind, row.key, row.evidence_count) for row in service.repo.list_weakness()] == [
+        ("fluency", "retell_miss", 1)
+    ]
+
+
+def test_a_missed_repeat_records_the_missing_chunk(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), WrongASR(), QuietAssessment(), FakeTTS(), QuietLLM(), hotwords=[]
+    )
+    session = service.start_session("dev.standup")
+    service.submit_turn(
+        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=4000
+    )
+    service.submit_turn(
+        session_id=session.id, kind="repeat_after", audio=REAL_WAV, ext="wav", duration_ms=4000
+    )
+
+    assert [(row.kind, row.key, row.evidence_count) for row in service.repo.list_weakness()] == [
+        ("missing_chunk", "i think it is fine", 1)
+    ]
+
+
+def test_library_reports_the_weakness_kind(db_session):
+    service = build_service(db_session)
+    service.repo.bump_weakness("missing_chunk", "i think it is fine")
+
+    assert service.library()["weak"] == [
+        {"kind": "missing_chunk", "key": "i think it is fine", "evidenceCount": 1}
+    ]
+
+
+def test_recurring_weaknesses_need_three_evidence(db_session):
+    service = build_service(db_session)
+    for _ in range(2):
+        service.repo.bump_weakness("missing_chunk", "i think it is fine")
+    assert service.repo.recurring_weaknesses() == []
+
+    service.repo.bump_weakness("missing_chunk", "i think it is fine")
+    assert [(hint.kind, hint.key, hint.count) for hint in service.repo.recurring_weaknesses()] == [
+        ("missing_chunk", "i think it is fine", 3)
+    ]
+
+
+class GrammarOnlyLLM(FakeLLM):
+    def json(self, system, user, schema):
+        from app.domain.coach import FeedbackList
+
+        return FeedbackList(
+            items=[
+                FeedbackDraft(
+                    type="grammar",
+                    severity="noticeable",
+                    span="good",
+                    sayable_version="I think it is good.",
+                    reason_zh="形式",
+                    level_tag="i",
+                )
+            ]
+        )
+
+
+def test_a_recurring_missing_chunk_is_forced_into_the_feedback(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), GrammarOnlyLLM(), hotwords=[]
+    )
+    for _ in range(3):
+        service.repo.bump_weakness("missing_chunk", "i think it is fine")
+    session = service.start_session("dev.standup")
+
+    result = service.submit_turn(
+        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=4000
+    )
+    assert [
+        (item["type"], item["severity"], item["sayableVersion"]) for item in result["feedback"]
+    ] == [("chunk", "noticeable", "I think it is fine")]
+
+
+def test_finishing_after_an_in_session_drop_does_not_drop_again(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(3)
+    session = service.start_session("dev.standup")
+    service.repo.insert_turn(
+        session_id=session.id, index=0, kind="listen_retell", transcript="x", retell_ok=False
+    )
+    service.report_misunderstood(session.id)
+    service.report_misunderstood(session.id)
+    assert service.repo.ensure_user().listening_level == 2
+
+    service.finish_session(session.id)
+    # The same session must not trigger a second drop at finish.
+    assert service.repo.ensure_user().listening_level == 2
+
+
+def test_a_failed_retell_drop_persists_to_the_user(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), WrongASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    service.repo.mark_onboarded(3)
+    session = service.start_session("daily.greeting")
+    service.next_task(session.id)
+
+    service.submit_turn(
+        session_id=session.id, kind="listen_retell", audio=FAKE_AUDIO, ext="wav", duration_ms=4000
+    )
+    assert service.repo.ensure_user().listening_level == 2
