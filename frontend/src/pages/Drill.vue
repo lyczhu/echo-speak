@@ -334,7 +334,7 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
         </article>
 
         <!-- A retake or a reading take is scored phone by phone, never rewritten. -->
-        <p v-if="reasons.length && (sentenceOnly || !repeatTarget)" class="score">
+        <p v-if="reasons.length && !isListen && (sentenceOnly || !repeatTarget)" class="score">
           {{ reasons.join('；') }}
         </p>
         <button v-if="canRetry" class="quiet retry" type="button" :disabled="busy" @click="retry">
@@ -360,6 +360,7 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
         <RecordButton :disabled="busy" :quiet="listenPending" @recorded="onRecorded" />
       </template>
       <template v-else-if="isListen">
+        <AudioButton :key="audioSrc" class="bar-audio" :src="audioSrc" label="再听一遍" />
         <button class="primary" type="button" :disabled="busy" @click="load()">下一步</button>
       </template>
       <template v-else-if="repeatTarget && !sentenceOnly">
