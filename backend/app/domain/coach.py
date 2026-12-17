@@ -6,7 +6,7 @@ from app.adapters.types import LLMProvider
 from app.domain.prompts import LEVEL_PROFILES, LevelProfile, build_hint_prompt, build_system_prompt
 from app.domain.vocab import introduced_rare, length_ratio
 
-COACH_PROMPT_VERSION = "coach-v3"
+COACH_PROMPT_VERSION = "coach-v4"
 HINT_PROMPT_VERSION = "hint-v1"
 
 
