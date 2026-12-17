@@ -15,6 +15,7 @@ from app.db.models import (
 )
 from app.db.models import Session as DrillSession
 from app.domain.drill import can_be_repeat_target
+from app.domain.level import ExpressionSession
 from app.domain.sm2 import Sm2State, review
 from app.domain.weakness import WeaknessKind
 from app.lib.time import local_day_start_utc, to_local
@@ -249,10 +250,9 @@ class Repo:
         self.s.commit()
 
     def update_listening_level(self, level: int) -> None:
-        """Listening drives the audio, so a manual move resets speaking to one step lower."""
+        """Listening drives the audio; expression level has its own calibration."""
         user = self.ensure_user()
         user.listening_level = level
-        user.speaking_level = max(1, level - 1)
         self.s.commit()
 
     def update_session_prompt(self, session_id: str, prompt_text: str) -> None:
@@ -297,3 +297,48 @@ class Repo:
             if retells:
                 rates.append(100.0 * sum(1 for ok in retells if ok) / len(retells))
         return rates
+
+    def recent_expression_stats(self, limit: int = 2) -> list[ExpressionSession]:
+        """Wording evidence from the latest finished scenes, oldest first.
+
+        Only the answer and the retake count: a failed retell is a listening miss, and a
+        pronunciation miss is the other axis, so neither is evidence about expression.
+        """
+        sessions = self.s.scalars(
+            select(DrillSession)
+            .where(DrillSession.type == "scenario", DrillSession.status == "completed")
+            .order_by(DrillSession.ended_at.desc())
+            .limit(limit)
+        ).all()
+        stats: list[ExpressionSession] = []
+        for session in reversed(sessions):
+            turns = self.s.scalars(
+                select(Turn).where(
+                    Turn.session_id == session.id,
+                    Turn.kind.in_(("speak_answer", "repeat_after")),
+                )
+            ).all()
+            if not any(turn.kind == "speak_answer" for turn in turns):
+                continue
+            turn_ids = [turn.id for turn in turns]
+            blocking = 0
+            if turn_ids:
+                statement = (
+                    select(func.count())
+                    .select_from(FeedbackItem)
+                    .where(
+                        FeedbackItem.turn_id.in_(turn_ids),
+                        FeedbackItem.severity == "blocking",
+                        FeedbackItem.type != "pronunciation",
+                    )
+                )
+                blocking = int(self.s.scalar(statement) or 0)
+            repeats = [turn for turn in turns if turn.kind == "repeat_after"]
+            stats.append(
+                ExpressionSession(
+                    blocking=blocking,
+                    repeats=len(repeats),
+                    adopted=sum(1 for turn in repeats if turn.retell_ok),
+                )
+            )
+        return stats

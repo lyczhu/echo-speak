@@ -10,6 +10,7 @@ from app.db.repo import Repo
 from app.db.seed import seed_scenarios
 from app.domain.coach import FeedbackDraft
 from app.domain.drill import SPEED_BY_LEVEL, retell_ok
+from app.domain.level import ExpressionSession
 from app.services.drill_service import DrillService
 from tests.helpers.wav import build_wav
 
@@ -678,3 +679,152 @@ def test_repeat_that_says_the_target_stores_a_chunk(db_session):
         session_id=session.id, kind="repeat_after", audio=REAL_WAV, ext="wav", duration_ms=6000
     )
     assert service.library()["due"][0]["textEn"] == "I think it is fine."
+
+
+def feedback_row(turn_id: str, type_: str, severity: str) -> dict:
+    return {
+        "turn_id": turn_id,
+        "type": type_,
+        "severity": severity,
+        "sayable_version": "I think it is fine.",
+        "reason_zh": "x",
+        "level_tag": "i",
+        "show_in_repeat": False,
+    }
+
+
+def add_expression_session(service, *, repeat_ok: bool | None, blocking: int = 0):
+    scenario = service.repo.find_scenario_by_slug("dev.standup")
+    session = service.repo.insert_session(scenario_id=scenario.id, difficulty=2)
+    answer = service.repo.insert_turn(
+        session_id=session.id, index=0, kind="speak_answer", transcript="x", retell_ok=None
+    )
+    for _ in range(blocking):
+        service.repo.insert_feedback([feedback_row(answer.id, "grammar", "blocking")])
+    if repeat_ok is not None:
+        service.repo.insert_turn(
+            session_id=session.id,
+            index=1,
+            kind="repeat_after",
+            transcript="I think it is fine.",
+            retell_ok=repeat_ok,
+            target_text="I think it is fine.",
+        )
+    return session
+
+
+def test_two_quiet_expression_sessions_raise_the_speaking_level(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(2)
+    for _ in range(2):
+        session = add_expression_session(service, repeat_ok=True)
+        service.finish_session(session.id)
+
+    user = service.repo.ensure_user()
+    assert user.speaking_level == 2
+    events = [row for row in service.repo.level_history() if row.dimension == "speaking"]
+    assert [(row.from_level, row.to_level, row.reason, row.source) for row in events] == [
+        (1, 2, "auto_up", "auto")
+    ]
+
+
+def test_two_perfect_sessions_without_a_repeat_raise_the_speaking_level(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(2)
+    for _ in range(2):
+        session = add_expression_session(service, repeat_ok=None)
+        service.finish_session(session.id)
+
+    # Nothing needed changing, so there was no retake to adopt; that still counts as clean.
+    assert service.repo.ensure_user().speaking_level == 2
+
+
+def test_a_missed_repeat_lowers_the_speaking_level(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(3)
+    session = add_expression_session(service, repeat_ok=False)
+    service.finish_session(session.id)
+
+    user = service.repo.ensure_user()
+    assert user.speaking_level == 1
+    events = [row for row in service.repo.level_history() if row.dimension == "speaking"]
+    assert [(row.from_level, row.to_level, row.reason, row.source) for row in events] == [
+        (2, 1, "auto_down", "auto")
+    ]
+
+
+def test_a_listening_change_keeps_the_speaking_level(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(2)
+    service.repo.update_speaking_level(3)
+    service.repo.update_listening_level(1)
+
+    user = service.repo.ensure_user()
+    assert (user.listening_level, user.speaking_level) == (1, 3)
+
+
+def test_expression_stats_ignore_listening_and_pronunciation(db_session):
+    service = build_service(db_session)
+    scenario = service.repo.find_scenario_by_slug("dev.standup")
+    session = service.repo.insert_session(scenario_id=scenario.id, difficulty=2)
+    listen = service.repo.insert_turn(
+        session_id=session.id, index=0, kind="listen_retell", transcript="x", retell_ok=False
+    )
+    service.repo.insert_feedback([feedback_row(listen.id, "fluency", "blocking")])
+    answer = service.repo.insert_turn(
+        session_id=session.id, index=1, kind="speak_answer", transcript="x", retell_ok=None
+    )
+    service.repo.insert_feedback([feedback_row(answer.id, "grammar", "blocking")])
+    service.repo.insert_feedback([feedback_row(answer.id, "pronunciation", "blocking")])
+    repeat = service.repo.insert_turn(
+        session_id=session.id,
+        index=2,
+        kind="repeat_after",
+        transcript="x",
+        retell_ok=True,
+        target_text="x",
+    )
+    service.repo.insert_feedback([feedback_row(repeat.id, "pronunciation", "blocking")])
+    service.repo.update_session(session.id, status="completed", ended_at=naive_utcnow())
+
+    assert service.repo.recent_expression_stats(2) == [
+        ExpressionSession(blocking=1, repeats=1, adopted=1)
+    ]
+
+
+def test_settings_history_carries_the_dimension(db_session):
+    service = build_service(db_session)
+    service.repo.insert_level_event(
+        dimension="speaking", from_level=1, to_level=2, source="auto", reason="auto_up"
+    )
+
+    view = service.settings_view()
+    assert view["history"][0]["dimension"] == "speaking"
+    assert view["speakingLevel"] == service.repo.ensure_user().speaking_level
+
+
+def test_expression_stats_skip_sessions_without_an_answer(db_session):
+    service = build_service(db_session)
+    scenario = service.repo.find_scenario_by_slug("dev.standup")
+    session = service.repo.insert_session(scenario_id=scenario.id, difficulty=2)
+    service.repo.insert_turn(
+        session_id=session.id, index=0, kind="listen_retell", transcript="x", retell_ok=False
+    )
+    service.repo.update_session(session.id, status="completed", ended_at=naive_utcnow())
+
+    # A session that never reached the answer is not evidence about expression.
+    assert service.repo.recent_expression_stats(2) == []
+
+
+def test_finishing_the_same_session_twice_does_not_stack_an_upgrade(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(2)
+    first = add_expression_session(service, repeat_ok=True)
+    service.finish_session(first.id)
+    second = add_expression_session(service, repeat_ok=True)
+    service.finish_session(second.id)
+    assert service.repo.ensure_user().speaking_level == 2
+
+    service.finish_session(second.id)
+    # The same two sessions must not be counted a third time.
+    assert service.repo.ensure_user().speaking_level == 2

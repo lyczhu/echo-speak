@@ -20,7 +20,7 @@ from app.domain.drill import (
     plan_task,
     retell_ok,
 )
-from app.domain.level import next_level
+from app.domain.level import next_level, next_speaking_level
 from app.domain.weakness import phoneme_key, pick_phoneme
 from app.lib.audio import (
     EMPTY_TAKE,
@@ -419,6 +419,11 @@ class DrillService:
         return {"difficulty": session.difficulty}
 
     def finish_session(self, session_id: str) -> dict:
+        session = self.repo.find_session(session_id)
+        if session is None or session.status == "completed":
+            # Finishing twice must not count the same sessions toward another level change.
+            user = self.repo.ensure_user()
+            return {"dueChunks": len(self.repo.due_chunks()), "level": user.listening_level}
         self.repo.update_session(session_id, status="completed", ended_at=naive_utcnow())
         # The end-of-session pass is where two good sessions in a row earn a level up.
         user = self.repo.ensure_user()
@@ -432,6 +437,21 @@ class DrillService:
                 to_level=level,
                 source="auto",
                 reason=reason,
+            )
+
+        speaking = user.speaking_level
+        speaking_level, speaking_reason = next_speaking_level(
+            speaking, self.repo.recent_expression_stats(2)
+        )
+        if speaking_reason != "none" and speaking_level != speaking:
+            self.repo.update_speaking_level(speaking_level)
+            self.repo.insert_level_event(
+                dimension="speaking",
+                from_level=speaking,
+                to_level=speaking_level,
+                source="auto",
+                reason=speaking_reason,
+                session_id=session_id,
             )
         return {"dueChunks": len(self.repo.due_chunks()), "level": level}
 
@@ -459,7 +479,12 @@ class DrillService:
             "dueChunks": len(self.repo.due_chunks()),
             "activeDaysLastWeek": self.repo.active_days_last_week(),
             "history": [
-                {"fromLevel": row.from_level, "toLevel": row.to_level, "reason": row.reason}
+                {
+                    "fromLevel": row.from_level,
+                    "toLevel": row.to_level,
+                    "reason": row.reason,
+                    "dimension": row.dimension,
+                }
                 for row in self.repo.level_history()
             ],
         }

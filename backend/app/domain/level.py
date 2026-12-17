@@ -1,7 +1,17 @@
+from dataclasses import dataclass
 from typing import Literal, cast
 
 Level = Literal[1, 2, 3]
 Reason = Literal["manual", "auto_up", "auto_down", "none"]
+SPEAKING_BLOCKING_DROP = 4
+SPEAKING_QUIET_LIMIT = 1
+
+
+@dataclass(frozen=True)
+class ExpressionSession:
+    blocking: int
+    repeats: int
+    adopted: int
 
 
 def clamp(value: int) -> Level:
@@ -21,5 +31,28 @@ def next_level(
     if last_two and last_two[-1] < 50:
         return clamp(current - 1), "auto_down"
     if len(last_two) == 2 and all(score >= 80 for score in last_two) and current < 3:
+        return clamp(current + 1), "auto_up"
+    return current, "none"
+
+
+def next_speaking_level(current: Level, recent: list[ExpressionSession]) -> tuple[Level, Reason]:
+    """Expression moves on its own evidence: wording feedback and whether the retake landed."""
+    if not recent:
+        return current, "none"
+
+    last = recent[-1]
+    # A repeat that was issued but missed is direct evidence the learner could not yet say it.
+    if last.repeats and not last.adopted:
+        return clamp(current - 1), "auto_down"
+    if last.blocking >= SPEAKING_BLOCKING_DROP:
+        return clamp(current - 1), "auto_down"
+
+    window = recent[-2:]
+    if (
+        len(window) == 2
+        and all(session.blocking <= SPEAKING_QUIET_LIMIT for session in window)
+        and all(session.adopted == session.repeats for session in window)
+        and current < 3
+    ):
         return clamp(current + 1), "auto_up"
     return current, "none"
