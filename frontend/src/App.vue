@@ -2,10 +2,10 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
-// The drill page owns the bottom of the screen: its record button sits exactly where the tabs
-// would be, so the bar steps aside there.
+// The drill and review pages own the bottom of the screen: their record button sits exactly where
+// the tabs would be, so the bar steps aside there.
 const route = useRoute()
-const showTabs = () => !route.path.startsWith('/drill')
+const showTabs = () => !route.path.startsWith('/drill') && !route.path.startsWith('/review')
 
 // A phone browser that draws its own toolbar over the page hides whatever is pinned to the
 // layout viewport's bottom. `?debug=1` prints what the browser actually reports so the gap can

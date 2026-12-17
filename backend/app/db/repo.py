@@ -15,6 +15,7 @@ from app.db.models import (
 )
 from app.db.models import Session as DrillSession
 from app.domain.drill import can_be_repeat_target
+from app.domain.sm2 import Sm2State, review
 from app.domain.weakness import WeaknessKind
 
 
@@ -30,9 +31,11 @@ class Repo:
         return self.s.get(Scenario, scenario_id)
 
     # session
-    def insert_session(self, *, scenario_id: str, difficulty: int) -> DrillSession:
+    def insert_session(
+        self, *, scenario_id: str | None, difficulty: int, type: str = "scenario"
+    ) -> DrillSession:
         row = DrillSession(
-            type="scenario", scenario_id=scenario_id, difficulty=difficulty, status="active"
+            type=type, scenario_id=scenario_id, difficulty=difficulty, status="active"
         )
         self.s.add(row)
         self.s.commit()
@@ -124,11 +127,53 @@ class Repo:
 
     # chunk / weakness
     def due_chunks(self, now: datetime | None = None) -> list[Chunk]:
+        """Oldest due first: the queue is a schedule, so insertion order must not decide which
+        sentence is reviewed next."""
         now = now or naive_utcnow()
-        return list(self.s.scalars(select(Chunk).where(Chunk.due_at <= now)).all())
+        return list(
+            self.s.scalars(
+                select(Chunk).where(Chunk.due_at <= now).order_by(Chunk.due_at.asc())
+            ).all()
+        )
 
     def upsert_chunk(self, **fields: object) -> None:
-        self.s.add(Chunk(**fields))
+        """One row per sentence: saying it well again refreshes where it came from, and the
+        schedule only moves when a review take actually grades it."""
+        text_en = fields.get("text_en")
+        row = self.s.scalar(select(Chunk).where(Chunk.text_en == text_en)) if text_en else None
+        if row is None:
+            self.s.add(Chunk(**fields))
+        else:
+            row.intent_zh = str(fields.get("intent_zh") or row.intent_zh)
+            source = fields.get("source_turn_id")
+            if source:
+                row.source_turn_id = str(source)
+        self.s.commit()
+
+    def find_chunk(self, chunk_id: str) -> Chunk | None:
+        return self.s.get(Chunk, chunk_id)
+
+    def review_chunk(self, chunk_id: str, quality: int) -> None:
+        """Move the chunk's SM-2 state after it was heard and retold, so the same sentence is not
+        served again until it is due."""
+        row = self.s.get(Chunk, chunk_id)
+        if row is None:
+            return
+        state = review(
+            Sm2State(
+                ef=row.ef / 1000,
+                interval=row.interval,
+                reps=row.reps,
+                lapses=row.lapses,
+                due_at=row.due_at,
+            ),
+            quality,
+        )
+        row.ef = round(state.ef * 1000)
+        row.interval = state.interval
+        row.reps = state.reps
+        row.lapses = state.lapses
+        row.due_at = state.due_at
         self.s.commit()
 
     def bump_weakness(self, kind: WeaknessKind, key: str) -> None:

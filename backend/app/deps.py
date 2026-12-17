@@ -8,6 +8,7 @@ from app.adapters.tts import OnlineTTS
 from app.db.repo import Repo
 from app.db.session import get_db
 from app.services.drill_service import DrillService
+from app.services.review_service import ReviewService
 
 HOTWORDS = [
     "kubernetes",
@@ -29,3 +30,7 @@ llm = ChatLLM()
 
 def get_service(db: Session = Depends(get_db)) -> DrillService:
     return DrillService(Repo(db), asr, assessment, tts, llm, hotwords=HOTWORDS)
+
+
+def get_review_service(db: Session = Depends(get_db)) -> ReviewService:
+    return ReviewService(Repo(db), asr, assessment, tts, hotwords=HOTWORDS)

@@ -42,7 +42,10 @@ onMounted(async () => {
 
 <template>
   <section class="library">
-    <h1>待复习</h1>
+    <div class="row">
+      <h1>待复习</h1>
+      <RouterLink v-if="due.length" class="go" to="/review">开始复习</RouterLink>
+    </div>
     <p v-if="loaded && due.length === 0" class="empty">还没有待复习的语块，重说通过的句子会进这里。</p>
     <ul v-else>
       <li v-for="chunk in due" :key="chunk.textEn">
@@ -79,6 +82,29 @@ onMounted(async () => {
 h1 {
   margin: var(--space-2) 0 0;
   font-size: var(--font-title);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: var(--space-2);
+}
+
+.row h1 {
+  margin: 0;
+}
+
+.go {
+  display: grid;
+  min-height: var(--tap);
+  place-items: center;
+  padding: 0 var(--space-4);
+  border-radius: 999px;
+  background: var(--c-primary);
+  color: #fff;
+  font-size: var(--font-small);
+  text-decoration: none;
 }
 
 ul {

@@ -11,6 +11,13 @@ from app.settings import settings
 # without needing a per-device calibration.
 SILENCE_PEAK = 500
 
+# A real answer is tens of kilobytes; below this nothing is decodable and the provider call would
+# fail with a 500 instead of telling the learner the recording was empty.
+MIN_AUDIO_BYTES = 1024
+
+# The provider rejects a clip nobody spoke into; the learner only needs to know it was empty.
+EMPTY_TAKE = "没有录到声音，请再说一次"
+
 MIME = {
     "webm": "audio/webm",
     "mp4": "audio/mp4",
@@ -51,6 +58,15 @@ def to_pcm16k(data: bytes, ext: str) -> bytes:
     return _run_ffmpeg(
         data, ext, ["-f", "s16le", "-acodec", "pcm_s16le", "-ac", "1", "-ar", "16000", "-"]
     )
+
+
+def silent(audio: bytes, ext: str) -> bool:
+    """Whether the clip decodes to silence. A clip that will not decode at all is not silent: the
+    failure belongs to the provider then, and saying nothing was recorded would mislead."""
+    try:
+        return peak_of(to_pcm16k(audio, ext)) < SILENCE_PEAK
+    except RuntimeError:
+        return False
 
 
 def to_mp3(data: bytes, ext: str) -> bytes:

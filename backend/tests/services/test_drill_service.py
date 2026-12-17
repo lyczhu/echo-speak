@@ -1,9 +1,11 @@
+from datetime import timedelta
 from urllib.parse import quote
 
 import pytest
 
 from app.adapters.errors import ProviderError
 from app.adapters.types import ASRResult, Phoneme, SentenceAssessment, WordAssessment
+from app.db.models import naive_utcnow
 from app.db.repo import Repo
 from app.db.seed import seed_scenarios
 from app.domain.coach import FeedbackDraft
@@ -591,6 +593,37 @@ class QuietLLM(FakeLLM):
                 )
             ]
         )
+
+
+def test_due_chunks_come_oldest_first(db_session):
+    service = build_service(db_session)
+    now = naive_utcnow()
+    service.repo.upsert_chunk(text_en="Later.", intent_zh="重说通过", due_at=now)
+    service.repo.upsert_chunk(
+        text_en="Earlier.", intent_zh="重说通过", due_at=now - timedelta(minutes=5)
+    )
+    # The queue is a schedule, so insertion order must not decide what is reviewed first.
+    assert [row.text_en for row in service.repo.due_chunks()] == ["Earlier.", "Later."]
+
+
+def test_the_same_sentence_is_stored_once(db_session):
+    service = build_service(db_session)
+    service.repo.upsert_chunk(text_en="I think it is fine.", intent_zh="重说通过")
+    service.repo.upsert_chunk(text_en="I think it is fine.", intent_zh="重说通过")
+    assert [item["textEn"] for item in service.library()["due"]] == ["I think it is fine."]
+
+
+def test_a_drill_listening_turn_always_plays_the_scene_question(db_session):
+    seed_scenarios(db_session)
+    service = build_service(db_session)
+    service.repo.upsert_chunk(text_en="I went to the office yesterday.", intent_zh="重说通过")
+
+    session = service.start_session("daily.greeting")
+    task = service.next_task(session.id)
+    # Reviewing saved sentences is its own mode: a session never opens with one.
+    assert task["kind"] == "listen_retell"
+    assert task["promptText"] != "I went to the office yesterday."
+    assert service.repo.due_chunks() != []
 
 
 def test_mismatched_repeat_does_not_store_a_chunk(db_session):

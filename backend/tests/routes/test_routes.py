@@ -1,5 +1,5 @@
 from app.adapters.errors import ProviderError
-from app.deps import get_service
+from app.deps import get_review_service, get_service
 from app.main import app
 
 
@@ -69,3 +69,62 @@ def test_the_reading_flag_reaches_the_service(client):
         app.dependency_overrides.clear()
     # The client sends the flag as a form string, so it has to arrive as a real boolean.
     assert service.kwargs["assisted"] is True
+
+
+class EmptyQueue:
+    def next_chunk(self):
+        return {"done": True, "remaining": 0}
+
+
+def test_review_reports_an_empty_queue(client):
+    app.dependency_overrides[get_review_service] = lambda: EmptyQueue()
+    try:
+        assert client.get("/api/review/next").json() == {"done": True, "remaining": 0}
+    finally:
+        app.dependency_overrides.clear()
+
+
+class CaptureReview:
+    def __init__(self) -> None:
+        self.kwargs: dict = {}
+
+    def submit_turn(self, **kwargs) -> dict:
+        self.kwargs = kwargs
+        return {"retellOk": True, "feedback": [], "remaining": 0}
+
+
+def test_the_review_form_reaches_the_service(client):
+    service = CaptureReview()
+    app.dependency_overrides[get_review_service] = lambda: service
+    try:
+        response = client.post(
+            "/api/review/turns",
+            files={"audio": ("clip.wav", b"x" * 2048, "audio/wav")},
+            data={"chunkId": "c1", "durationMs": "1200"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 200
+    assert service.kwargs["chunk_id"] == "c1"
+    assert service.kwargs["duration_ms"] == 1200
+    assert service.kwargs["audio"] == b"x" * 2048
+    assert service.kwargs["ext"] == "wav"
+
+
+class RejectingReview:
+    def submit_turn(self, **_kwargs):
+        raise ValueError("没有录到声音，请再说一次")
+
+
+def test_a_rejected_review_take_is_a_400(client):
+    app.dependency_overrides[get_review_service] = lambda: RejectingReview()
+    try:
+        response = client.post(
+            "/api/review/turns",
+            files={"audio": ("clip.wav", b"x" * 2048, "audio/wav")},
+            data={"chunkId": "c1", "durationMs": "1200"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 400
+    assert response.json()["detail"] == "没有录到声音，请再说一次"

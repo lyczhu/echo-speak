@@ -8,10 +8,12 @@ from starlette.types import Scope
 
 from app.adapters.errors import ProviderError
 from app.routes.drill import router as drill_router
+from app.routes.review import router as review_router
 from app.settings import settings
 
 app = FastAPI(title="echo-speak")
 app.include_router(drill_router)
+app.include_router(review_router)
 
 # Vite writes the SPA build to frontend/dist, which lives two levels above app/main.py.
 # Serving it here keeps production to a single uvicorn process.

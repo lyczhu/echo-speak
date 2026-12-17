@@ -22,24 +22,16 @@ from app.domain.drill import (
 )
 from app.domain.level import next_level
 from app.domain.weakness import phoneme_key, pick_phoneme
-from app.lib.audio import SILENCE_PEAK, peak_of, store_audio, to_pcm16k
+from app.lib.audio import (
+    EMPTY_TAKE,
+    MIN_AUDIO_BYTES,
+    SILENCE_PEAK,
+    peak_of,
+    silent,
+    store_audio,
+    to_pcm16k,
+)
 from app.lib.log import log_provider
-
-# A real answer is tens of kilobytes; below this nothing is decodable and the provider call would
-# fail with a 500 instead of telling the learner the recording was empty.
-MIN_AUDIO_BYTES = 1024
-
-# The provider rejects a clip nobody spoke into; the learner only needs to know it was empty.
-EMPTY_TAKE = "没有录到声音，请再说一次"
-
-
-def _silent(audio: bytes, ext: str) -> bool:
-    """Whether the clip decodes to silence. A clip that will not decode at all is not silent: the
-    failure belongs to the provider then, and saying nothing was recorded would mislead."""
-    try:
-        return peak_of(to_pcm16k(audio, ext)) < SILENCE_PEAK
-    except RuntimeError:
-        return False
 
 
 class DrillService:
@@ -76,7 +68,6 @@ class DrillService:
         scenario = (
             self.repo.find_scenario_by_id(session.scenario_id) if session.scenario_id else None
         )
-        due = self.repo.due_chunks()
         turn_count = self.repo.count_turns(session_id)
         last = self.repo.last_turn(session_id)
         target = self.repo.repeat_target(session_id) if turn_count >= 2 else None
@@ -105,15 +96,14 @@ class DrillService:
                 level=session.difficulty,
                 session_index=session_index,
             )
-            # A due chunk takes over the listening turn, not the whole session: the five-step loop
-            # still runs, and the retell is graded against the chunk that was actually played.
-            reference = due[0].text_en if due and turn_count == 0 else prompt_text
-            task = plan_task(turn_count, reference, prompt_text)
+            # The listening turn always plays the scene's own question: reviewing saved chunks is
+            # its own mode, so a session never mixes two unrelated sentences.
+            task = plan_task(turn_count, prompt_text, prompt_text)
             # The scene hint tells the learner what to answer, which only applies once the
             # listening turn is done; that turn keeps its own instruction to retell what was heard.
             if task["kind"] != "listen_retell":
                 task["hintZh"] = hint_zh or task["hintZh"]
-            self.repo.update_session_prompt(session_id, reference)
+            self.repo.update_session_prompt(session_id, prompt_text)
 
         audio_url = ""
         if task["promptText"]:
@@ -195,7 +185,7 @@ class DrillService:
                 # A held button sends a valid container with nothing in it, which the provider
                 # answers with an error; the learner has to hear that as "try again", not as a
                 # server fault.
-                if _silent(audio, ext):
+                if silent(audio, ext):
                     raise ValueError(EMPTY_TAKE) from exc
                 raise
 
@@ -457,6 +447,9 @@ class DrillService:
             "speakingLevel": user.speaking_level,
             "onboarded": user.onboarded_at is not None,
             "spokenTodayMs": self.repo.spoken_ms_today(),
+            # The home screen decides whether to offer review, so the count travels with the
+            # settings it already fetches.
+            "dueChunks": len(self.repo.due_chunks()),
             "activeDaysLastWeek": self.repo.active_days_last_week(),
             "history": [
                 {"fromLevel": row.from_level, "toLevel": row.to_level, "reason": row.reason}
