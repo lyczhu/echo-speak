@@ -188,7 +188,7 @@ class Repo:
             return
         state = review(
             Sm2State(
-                ef=row.ef / 1000,
+                ef=row.ef / 100,
                 interval=row.interval,
                 reps=row.reps,
                 lapses=row.lapses,
@@ -196,7 +196,7 @@ class Repo:
             ),
             quality,
         )
-        row.ef = round(state.ef * 1000)
+        row.ef = round(state.ef * 100)
         row.interval = state.interval
         row.reps = state.reps
         row.lapses = state.lapses

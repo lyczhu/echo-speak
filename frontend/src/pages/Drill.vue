@@ -17,6 +17,7 @@ type Task = {
   promptText: string
   hintZh: string
   aiAudioUrl: string
+  audioUnavailable?: boolean
   difficulty: number
 }
 
@@ -38,6 +39,7 @@ type TurnResult = {
   // The sentence the learner should say again; empty when there is nothing left to fix.
   repeatTarget?: string | null
   analyzePending: boolean
+  assessmentSkipped?: boolean
   feedback: FeedbackItem[]
 }
 
@@ -79,7 +81,9 @@ const isListen = computed(() => task.value?.kind === 'listen_retell')
 const isAnswer = computed(() => task.value?.kind === 'speak_answer')
 const isRepeat = computed(() => task.value?.kind === 'repeat_after')
 const isSettle = computed(() => task.value?.kind === 'settle')
-const listenPending = computed(() => isListen.value && !heard.value)
+const listenPending = computed(
+  () => isListen.value && !heard.value && !task.value?.audioUnavailable,
+)
 // A session resumed mid-retake still arrives as a repeat task; its sentence is the target.
 const repeatTarget = computed(() =>
   isRepeat.value ? (task.value?.promptText ?? '') : target.value,
@@ -253,7 +257,7 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
       </ol>
       <span class="level">D{{ task?.difficulty ?? '-' }}</span>
       <button
-        v-if="isListen && !result"
+        v-if="isListen && !result && !task?.audioUnavailable"
         class="quiet"
         type="button"
         :disabled="busy"
@@ -271,6 +275,11 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
       <article v-if="isListen && !result" class="task">
         <p class="step">{{ progress.label }}</p>
         <p class="hint">{{ task.hintZh }}</p>
+        <template v-if="task.audioUnavailable">
+          <p class="degraded">音频暂不可用，先看文字。</p>
+          <p class="label">原文</p>
+          <p class="question">{{ task.promptText }}</p>
+        </template>
       </article>
 
       <!-- The answer turn: the question is withheld until asked for, one layer at a time. -->
@@ -321,6 +330,9 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
         <p v-if="result.analyzePending" class="pending">
           本次只保存了录音，反馈稍后重算，可以继续下一句。
         </p>
+        <p v-if="result.assessmentSkipped" class="assessment-note">
+          本次未评发音，只看了内容。
+        </p>
 
         <template v-if="isListen">
           <article v-if="!showingTarget" class="verdict" :class="{ hit: result.retellOk }">
@@ -359,6 +371,7 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
       </template>
       <template v-else-if="!result">
         <AudioButton
+          v-if="!task.audioUnavailable"
           :key="audioSrc"
           class="bar-audio"
           :src="audioSrc"
@@ -368,7 +381,13 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
         <RecordButton :disabled="busy" :quiet="listenPending" @recorded="onRecorded" />
       </template>
       <template v-else-if="isListen">
-        <AudioButton :key="audioSrc" class="bar-audio" :src="audioSrc" label="再听一遍" />
+        <AudioButton
+          v-if="!task.audioUnavailable"
+          :key="audioSrc"
+          class="bar-audio"
+          :src="audioSrc"
+          label="再听一遍"
+        />
         <button class="primary" type="button" :disabled="busy" @click="load()">下一步</button>
       </template>
       <template v-else-if="repeatTarget && !sentenceOnly">
@@ -377,7 +396,12 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
         </button>
       </template>
       <template v-else-if="repeatTarget">
-        <AudioButton :key="audioSrc" class="bar-audio" :src="audioSrc" />
+        <AudioButton
+          v-if="!task.audioUnavailable"
+          :key="audioSrc"
+          class="bar-audio"
+          :src="audioSrc"
+        />
         <RecordButton v-if="!repeated" :disabled="busy" @recorded="onRecorded" />
         <button v-else class="primary" type="button" :disabled="busy" @click="nextSession">
           完成本次练习
@@ -586,6 +610,18 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
 .pending {
   margin: 0;
   color: var(--c-danger);
+  font-size: var(--font-small);
+}
+
+.assessment-note {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: var(--font-small);
+}
+
+.degraded {
+  margin: 0;
+  color: var(--c-muted);
   font-size: var(--font-small);
 }
 

@@ -828,3 +828,48 @@ def test_finishing_the_same_session_twice_does_not_stack_an_upgrade(db_session):
     service.finish_session(second.id)
     # The same two sessions must not be counted a third time.
     assert service.repo.ensure_user().speaking_level == 2
+
+
+class FailingAssessment(FakeAssessment):
+    def assess_sentence(self, pcm, ref_text):
+        raise ProviderError("assessment", "500", True, "down")
+
+
+class FailingTTS(FakeTTS):
+    def speak(self, text, *, rate):
+        raise ProviderError("tts", "500", True, "down")
+
+
+def test_an_assessment_outage_saves_the_turn_without_pronunciation(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), FakeASR(), FailingAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    session = service.start_session("daily.greeting")
+    service.next_task(session.id)
+    service.hint(session.id)
+
+    result = service.submit_turn(
+        session_id=session.id,
+        kind="speak_answer",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=6000,
+        assisted=True,
+    )
+    assert result["assessmentSkipped"] is True
+    assert result["assessment"] is None
+    assert result["feedback"] == []
+
+
+def test_a_tts_outage_returns_a_text_task(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), FakeASR(), FakeAssessment(), FailingTTS(), FakeLLM(), hotwords=[]
+    )
+    session = service.start_session("dev.standup")
+
+    task = service.next_task(session.id)
+    assert task["audioUnavailable"] is True
+    assert task["aiAudioUrl"] == ""
+    assert task["promptText"]

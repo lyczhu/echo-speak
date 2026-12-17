@@ -129,7 +129,7 @@ class Chunk(OwnedMixin, Base):
     intent_zh: Mapped[str] = mapped_column(String)
     scenario_slug: Mapped[str | None] = mapped_column(String, nullable=True)
     source_turn_id: Mapped[str | None] = mapped_column(ForeignKey("turn.id"), nullable=True)
-    # SM-2 state: ef stored in thousandths so comparisons stay exact on SQLite.
+    # SM-2 state: ef stored as a hundredths integer (250 = 2.50) so comparisons stay exact on SQLite.
     ef: Mapped[int] = mapped_column(Integer, default=250)
     interval: Mapped[int] = mapped_column(Integer, default=0)
     reps: Mapped[int] = mapped_column(Integer, default=0)

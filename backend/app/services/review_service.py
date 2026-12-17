@@ -44,12 +44,20 @@ class ReviewService:
         chunk = due[0]
         rate = SPEED_BY_LEVEL[self.repo.ensure_user().speaking_level]
         # Warm the clip the same way a task does, so the first tap is instant.
-        self.tts.speak(chunk.text_en, rate=rate)
+        audio_unavailable = False
+        try:
+            self.tts.speak(chunk.text_en, rate=rate)
+        except ProviderError:
+            # A review can still be read aloud by the learner; the client shows the sentence.
+            audio_unavailable = True
         return {
             "done": False,
             "chunkId": chunk.id,
             "textEn": chunk.text_en,
-            "audioUrl": f"/api/tts?text={quote(chunk.text_en)}&rate={rate}",
+            "audioUrl": ""
+            if audio_unavailable
+            else f"/api/tts?text={quote(chunk.text_en)}&rate={rate}",
+            "audioUnavailable": audio_unavailable,
             "remaining": len(due),
         }
 
@@ -75,19 +83,27 @@ class ReviewService:
         pcm = to_pcm16k(audio, ext)
         if peak_of(pcm) < SILENCE_PEAK:
             raise ValueError(EMPTY_TAKE)
+        assessment = None
+        assessment_skipped = False
         with log_provider(
             self.repo.s,
             provider=self.assessment.name,
             model=self.assessment.model,
             input_units=len(pcm) // 32_000,
         ):
-            assessment = self.assessment.assess_sentence(pcm, chunk.text_en)
-        pitch = pick_phoneme(
-            [
-                (word.word, word.score, [phone.score for phone in word.phonemes])
-                for word in assessment.words
-            ]
-        )
+            try:
+                assessment = self.assessment.assess_sentence(pcm, chunk.text_en)
+            except ProviderError:
+                # Recall is still measurable when pronunciation is not; keep the review.
+                assessment_skipped = True
+        pitch = None
+        if assessment is not None:
+            pitch = pick_phoneme(
+                [
+                    (word.word, word.score, [phone.score for phone in word.phonemes])
+                    for word in assessment.words
+                ]
+            )
         recalled = retell_ok(asr_result.text, chunk.text_en)
 
         feedback = []
@@ -97,7 +113,10 @@ class ReviewService:
             feedback.append({"type": "pronunciation", "reasonZh": f"{pitch[0]} 里有音没读准"})
         # Recall is what the schedule tracks: getting the words back is a pass, a misread phone only
         # costs a little ease, and a different sentence means the sentence is not learned yet.
-        quality = 4 if recalled and not pitch else 3 if recalled else 2
+        if assessment_skipped:
+            quality = 3 if recalled else 2
+        else:
+            quality = 4 if recalled and not pitch else 3 if recalled else 2
         self.repo.review_chunk(chunk.id, quality)
         if pitch:
             self.repo.bump_weakness("phoneme", phoneme_key(*pitch))
@@ -119,7 +138,7 @@ class ReviewService:
             transcript=asr_result.text,
             target_text=chunk.text_en,
             retell_ok=recalled,
-            assessment=assessment.model_dump(),
+            assessment=assessment.model_dump() if assessment else None,
         )
         self.repo.update_session(session.id, status="completed", ended_at=naive_utcnow())
 
@@ -127,6 +146,7 @@ class ReviewService:
             "turnId": turn.id,
             "transcript": asr_result.text,
             "retellOk": recalled,
+            "assessmentSkipped": assessment_skipped,
             "feedback": feedback,
             "remaining": len(self.repo.due_chunks()),
         }

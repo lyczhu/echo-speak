@@ -4,6 +4,7 @@ import hashlib
 
 import edge_tts
 
+from app.adapters.errors import ProviderError
 from app.settings import settings
 
 ATTEMPTS = 3
@@ -54,4 +55,6 @@ class OnlineTTS:
             except Exception as exc:  # noqa: BLE001
                 last = exc
                 await asyncio.sleep(1 + attempt)
-        raise RuntimeError(f"edge-tts failed after {ATTEMPTS} attempts: {last}")
+        raise ProviderError(
+            "tts", "synth-failed", True, f"edge-tts failed after {ATTEMPTS} attempts: {last}"
+        )

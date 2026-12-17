@@ -113,17 +113,24 @@ class DrillService:
             self.repo.update_session_prompt(session_id, prompt_text)
 
         audio_url = ""
+        audio_unavailable = False
         if task["promptText"]:
             rate = SPEED_BY_LEVEL[session.difficulty]
             # Render (or hit the cache) before the turn starts: the learner should not meet a
             # silent 加载中 on the first tap, and a provider outage stays a load-time failure.
-            self.tts.speak(task["promptText"], rate=rate)
-            # The link names that cache entry, so playing it later leaves no copy behind.
-            audio_url = f"/api/tts?text={quote(task['promptText'])}&rate={rate}"
+            try:
+                self.tts.speak(task["promptText"], rate=rate)
+            except ProviderError:
+                # The sentence itself is still a usable task; the client shows it as text.
+                audio_unavailable = True
+            else:
+                # The link names that cache entry, so playing it later leaves no copy behind.
+                audio_url = f"/api/tts?text={quote(task['promptText'])}&rate={rate}"
         return {
             **task,
             "sessionId": session_id,
             "aiAudioUrl": audio_url,
+            "audioUnavailable": audio_unavailable,
             "difficulty": session.difficulty,
         }
 
@@ -197,6 +204,7 @@ class DrillService:
                 raise
 
         assessment = None
+        assessment_skipped = False
         pitch = None
         if kind == "repeat_after" or assisted:
             pcm = to_pcm16k(audio, ext)
@@ -210,15 +218,20 @@ class DrillService:
                 model=self.assessment.model,
                 input_units=len(pcm) // 32_000,
             ):
-                assessment = self.assessment.assess_sentence(pcm, target_text)
-            # Sentence mode returns no reference phone, so a misread is found by score alone; the
-            # word and the phone's position are what the feedback and the key can name.
-            pitch = pick_phoneme(
-                [
-                    (word.word, word.score, [phone.score for phone in word.phonemes])
-                    for word in assessment.words
-                ]
-            )
+                try:
+                    assessment = self.assessment.assess_sentence(pcm, target_text)
+                except ProviderError:
+                    # Pronunciation is one axis; a provider outage must not lose the turn.
+                    assessment_skipped = True
+            if assessment is not None:
+                # Sentence mode returns no reference phone, so a misread is found by score alone;
+                # the word and the phone's position are what the feedback and the key can name.
+                pitch = pick_phoneme(
+                    [
+                        (word.word, word.score, [phone.score for phone in word.phonemes])
+                        for word in assessment.words
+                    ]
+                )
 
         level = self.repo.ensure_user().speaking_level
         drafts: list[FeedbackDraft] = []
@@ -358,6 +371,7 @@ class DrillService:
             # nothing left to fix instead of calling for another turn.
             "repeatTarget": self.repo.repeat_target(session_id),
             "assessment": assessment.model_dump() if assessment else None,
+            "assessmentSkipped": assessment_skipped,
             "analyzePending": pending,
             "feedback": [
                 {

@@ -13,6 +13,7 @@ type ReviewTask = {
   chunkId?: string
   textEn?: string
   audioUrl?: string
+  audioUnavailable?: boolean
   remaining: number
 }
 
@@ -20,6 +21,7 @@ type ReviewResult = {
   turnId: string
   transcript: string
   retellOk: boolean
+  assessmentSkipped?: boolean
   feedback: { type: string; reasonZh: string }[]
   remaining: number
 }
@@ -111,6 +113,10 @@ onMounted(load)
         <article v-if="!result" class="task">
           <p class="step">听一遍，再原样说回来</p>
           <p class="hint">不用赶速度，把句子说全就行</p>
+          <template v-if="task.audioUnavailable">
+            <p class="degraded">音频暂不可用，先看文字读一遍。</p>
+            <p class="origin">{{ task.textEn }}</p>
+          </template>
         </article>
 
         <template v-if="result">
@@ -128,6 +134,7 @@ onMounted(load)
             </template>
           </article>
           <p v-if="reasons.length" class="score">{{ reasons.join('；') }}</p>
+          <p v-if="result.assessmentSkipped" class="assessment-note">本次未评发音</p>
         </template>
       </template>
     </template>
@@ -137,20 +144,30 @@ onMounted(load)
         <button class="primary" type="button" @click="router.replace('/')">回首页</button>
       </template>
       <template v-else-if="result">
-        <AudioButton :key="task.audioUrl" class="bar-audio" :src="task.audioUrl ?? ''" />
+        <AudioButton
+          v-if="!task.audioUnavailable"
+          :key="task.audioUrl"
+          class="bar-audio"
+          :src="task.audioUrl ?? ''"
+        />
         <button class="primary" type="button" :disabled="busy" @click="load">
           {{ remaining > 0 ? '下一句' : '复习完成' }}
         </button>
       </template>
       <template v-else>
         <AudioButton
+          v-if="!task.audioUnavailable"
           :key="task.audioUrl"
           class="bar-audio"
           :src="task.audioUrl ?? ''"
           :primary="!heard"
           @started="heard = true"
         />
-        <RecordButton :disabled="busy" :quiet="!heard" @recorded="onRecorded" />
+        <RecordButton
+          :disabled="busy"
+          :quiet="!heard && !task.audioUnavailable"
+          @recorded="onRecorded"
+        />
       </template>
     </div>
   </section>
@@ -276,6 +293,18 @@ h1 {
 }
 
 .score {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: var(--font-small);
+}
+
+.assessment-note {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: var(--font-small);
+}
+
+.degraded {
   margin: 0;
   color: var(--c-muted);
   font-size: var(--font-small);

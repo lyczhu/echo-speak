@@ -164,6 +164,8 @@ def test_a_clean_phone_leaves_no_pronunciation_item(db_session):
 
     result = service.submit_turn(chunk_id=chunk_id, audio=REAL_WAV, ext="wav", duration_ms=4000)
     assert result["feedback"] == []
+    # A fresh chunk starts at 2.50 ease; a clean take must not collapse it to the floor.
+    assert db_session.get(Chunk, chunk_id).ef == 250
 
 
 def test_a_silent_take_is_rejected_before_the_assessment(db_session):
@@ -179,3 +181,37 @@ def test_an_unknown_chunk_is_rejected(db_session):
     service = build_service(db_session)
     with pytest.raises(ValueError, match="unknown chunk"):
         service.submit_turn(chunk_id="nope", audio=FAKE_AUDIO, ext="wav", duration_ms=300)
+
+
+class FailingAssessment(FakeAssessment):
+    def assess_sentence(self, pcm, ref_text):
+        raise ProviderError("assessment", "500", True, "down")
+
+
+class FailingTTS(FakeTTS):
+    def speak(self, text, *, rate):
+        raise ProviderError("tts", "500", True, "down")
+
+
+def test_an_assessment_outage_keeps_recall_but_marks_it_unscored(db_session):
+    seed_chunk(db_session)
+    service = build_service(db_session, assessment=FailingAssessment())
+    chunk_id = service.next_chunk()["chunkId"]
+
+    result = service.submit_turn(chunk_id=chunk_id, audio=REAL_WAV, ext="wav", duration_ms=4000)
+    assert result["assessmentSkipped"] is True
+    assert result["retellOk"] is True
+    assert result["feedback"] == []
+    row = db_session.get(Chunk, chunk_id)
+    # Recall still counts, but an unscored take is not the clean 4 that a good phone earns.
+    assert (row.reps, row.ef) == (1, 236)
+
+
+def test_a_tts_outage_serves_the_sentence_as_text(db_session):
+    seed_chunk(db_session)
+    service = build_service(db_session, tts=FailingTTS())
+
+    task = service.next_chunk()
+    assert task["audioUnavailable"] is True
+    assert task["audioUrl"] == ""
+    assert task["textEn"] == CHUNK_TEXT
