@@ -17,6 +17,7 @@ from app.db.models import Session as DrillSession
 from app.domain.drill import can_be_repeat_target
 from app.domain.sm2 import Sm2State, review
 from app.domain.weakness import WeaknessKind
+from app.lib.time import local_day_start_utc, to_local
 
 
 class Repo:
@@ -94,9 +95,8 @@ class Repo:
         return int(self.s.scalar(statement) or 0)
 
     def spoken_ms_today(self) -> int:
-        today = naive_utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
         statement = select(func.coalesce(func.sum(Turn.audio_ms), 0)).where(
-            Turn.created_at >= today
+            Turn.created_at >= local_day_start_utc()
         )
         return int(self.s.scalar(statement) or 0)
 
@@ -122,7 +122,7 @@ class Repo:
         stamps = self.s.scalars(
             select(DrillSession.started_at).where(DrillSession.started_at >= since)
         ).all()
-        return len({stamp.date() for stamp in stamps})
+        return len({to_local(stamp).date() for stamp in stamps})
 
     def insert_turn(self, **fields: object) -> Turn:
         row = Turn(**fields)
