@@ -116,16 +116,6 @@ const submitKind = computed(() =>
   repeatTarget.value ? 'repeat_after' : (task.value?.kind ?? ''),
 )
 
-function readQueue(): string[] {
-  try {
-    return JSON.parse(sessionStorage.getItem('drillQueue') || '[]') as string[]
-  } catch {
-    return []
-  }
-}
-
-const queue = ref(readQueue())
-
 watch(sessionId, load, { immediate: true })
 
 async function load() {
@@ -186,19 +176,7 @@ async function nextSession() {
   failure.value = ''
   try {
     await api.patch(`/api/sessions/${sessionId.value}`, {})
-    const rest = queue.value.slice(1)
-    if (rest.length === 0) {
-      sessionStorage.removeItem('drillQueue')
-      queue.value = []
-      router.replace('/')
-      return
-    }
-    queue.value = rest
-    sessionStorage.setItem('drillQueue', JSON.stringify(rest))
-    const { sessionId: nextId } = await api.post<{ sessionId: string }>('/api/sessions', {
-      scenarioSlug: rest[0],
-    })
-    router.replace(`/drill/${nextId}`)
+    router.replace('/')
   } catch (err) {
     failure.value = (err as Error).message
   } finally {

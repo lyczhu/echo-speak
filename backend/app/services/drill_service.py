@@ -52,10 +52,17 @@ class DrillService:
         self.hotwords = hotwords or []
 
     # --- session ---
-    def start_session(self, scenario_slug: str) -> DrillSession:
-        scenario = self.repo.find_scenario_by_slug(scenario_slug)
+    def start_session(self, scenario_slug: str | None = None) -> DrillSession:
+        """A start without a slug continues the rotation: the scene left alone the longest is next."""
+        scenario = (
+            self.repo.find_scenario_by_slug(scenario_slug)
+            if scenario_slug
+            else self.repo.next_scenario()
+        )
         if scenario is None:
-            raise ValueError(f"unknown scenario {scenario_slug}")
+            raise ValueError(
+                f"unknown scenario {scenario_slug}" if scenario_slug else "没有可练的场景"
+            )
         user = self.repo.ensure_user()
         # The listening turn uses the level the learner picked; the answer turn is graded against
         # speaking_level inside submit_turn, which is one step lower by default.

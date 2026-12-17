@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -29,6 +29,32 @@ class Repo:
 
     def find_scenario_by_id(self, scenario_id: str) -> Scenario | None:
         return self.s.get(Scenario, scenario_id)
+
+    def next_scenario(self) -> Scenario | None:
+        """The scene left alone the longest goes next, so tapping start again continues somewhere
+        new; once every scene has had a turn the oldest one comes back."""
+        last = (
+            select(
+                DrillSession.scenario_id,
+                func.max(DrillSession.started_at).label("last"),
+            )
+            .where(DrillSession.scenario_id.is_not(None))
+            .group_by(DrillSession.scenario_id)
+            .subquery()
+        )
+        # Ties (a fresh install leaves every scene unpracticed) follow the product's own order:
+        # daily life first, then work scenes, instead of whatever the alphabet happens to give.
+        domain_rank = case(
+            {"daily": 0, "dev": 1, "client": 2, "job": 3},
+            value=Scenario.domain,
+            else_=9,
+        )
+        statement = (
+            select(Scenario)
+            .outerjoin(last, last.c.scenario_id == Scenario.id)
+            .order_by(last.c.last.asc().nulls_first(), domain_rank, Scenario.slug)
+        )
+        return self.s.scalars(statement).first()
 
     # session
     def insert_session(

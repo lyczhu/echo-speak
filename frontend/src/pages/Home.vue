@@ -8,12 +8,10 @@ const router = useRouter()
 const starting = ref(false)
 const failure = ref('')
 const level = ref<number>()
-const spokenTodayMs = ref<number>()
+const spokenTodayMs = ref(0)
+const activeDays = ref(0)
 // Due chunks are their own mode: the count decides whether an entry appears at all.
 const due = ref(0)
-
-// 15-minute mode is three scenes back to back; the queue is what tells Drill which scene follows.
-const LONG_QUEUE = ['daily.greeting', 'dev.standup', 'job.self_intro']
 
 onMounted(async () => {
   // A failed settings call must not trap the learner on a screen they cannot leave.
@@ -22,24 +20,24 @@ onMounted(async () => {
       onboarded: boolean
       level: number
       spokenTodayMs: number
+      activeDaysLastWeek: number
       dueChunks: number
     }>('/api/settings')
     .catch(() => null)
   if (me && !me.onboarded) router.replace('/onboard')
   level.value = me?.level
-  spokenTodayMs.value = me?.spokenTodayMs
+  spokenTodayMs.value = me?.spokenTodayMs ?? 0
+  activeDays.value = me?.activeDaysLastWeek ?? 0
   due.value = me?.dueChunks ?? 0
 })
 
-async function start(minutes: 5 | 15) {
+// One tap, one scene. The server picks the scene left alone the longest, so starting again after
+// finishing is how a second scene is practiced.
+async function start() {
   starting.value = true
   failure.value = ''
-  const queue = minutes === 15 ? [...LONG_QUEUE] : ['daily.greeting']
-  sessionStorage.setItem('drillQueue', JSON.stringify(queue))
   try {
-    const { sessionId } = await api.post<{ sessionId: string }>('/api/sessions', {
-      scenarioSlug: queue[0],
-    })
+    const { sessionId } = await api.post<{ sessionId: string }>('/api/sessions', {})
     router.push(`/drill/${sessionId}`)
   } catch (err) {
     failure.value = (err as Error).message
@@ -52,27 +50,20 @@ async function start(minutes: 5 | 15) {
 <template>
   <section class="home">
     <header class="head">
-      <h1>今天说两句</h1>
+      <div class="top">
+        <h1>今天</h1>
+        <span v-if="level" class="level">D{{ level }}</span>
+      </div>
       <p class="muted">
-        <template v-if="level">
-          档 D{{ level }} · 今天开口 {{ Math.round((spokenTodayMs ?? 0) / 1000) }} 秒
-        </template>
-        <template v-else>连续两三个场景，比刷一遍更能开口。</template>
+        今天开口 {{ Math.round(spokenTodayMs / 1000) }} 秒<template v-if="activeDays > 0">
+          · 近 7 天 {{ activeDays }} 天开口</template>
       </p>
     </header>
 
-    <button class="entry primary" type="button" :disabled="starting" @click="start(5)">
+    <button class="entry primary" type="button" :disabled="starting" @click="start">
       <span class="entry-text">
-        <strong>5 分钟</strong>
-        <small>一个场景走完听 → 说 → 重说</small>
-      </span>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg>
-    </button>
-
-    <button class="entry" type="button" :disabled="starting" @click="start(15)">
-      <span class="entry-text">
-        <strong>15 分钟</strong>
-        <small>连续三个场景，随时可以停</small>
+        <strong>{{ starting ? '正在准备…' : '开始练习' }}</strong>
+        <small>一个场景，听 → 答 → 改后再说</small>
       </span>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg>
     </button>
@@ -100,9 +91,24 @@ async function start(minutes: 5 | 15) {
   margin-bottom: var(--space-2);
 }
 
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
 h1 {
   margin: 0;
   font-size: var(--font-title);
+}
+
+.level {
+  padding: 2px var(--space-2);
+  border-radius: 999px;
+  background: var(--c-surface);
+  color: var(--c-muted);
+  font-size: var(--font-small);
 }
 
 .muted {
@@ -113,7 +119,7 @@ h1 {
 
 .entry {
   display: flex;
-  min-height: 88px;
+  min-height: 80px;
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-4);
@@ -124,6 +130,14 @@ h1 {
   font-family: inherit;
   text-align: left;
   text-decoration: none;
+}
+
+/* The start card is the only way into a session, so it is bigger than the review exit. */
+.entry.primary {
+  min-height: 104px;
+  border-color: transparent;
+  background: var(--c-primary);
+  color: #fff;
 }
 
 .entry-text {
@@ -142,6 +156,10 @@ h1 {
   font-size: var(--font-small);
 }
 
+.entry.primary small {
+  color: rgb(255 255 255 / 78%);
+}
+
 .entry svg {
   width: 20px;
   height: 20px;
@@ -150,21 +168,6 @@ h1 {
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-
-.entry.primary {
-  border-color: transparent;
-  background: var(--c-primary);
-  color: #fff;
-}
-
-/* The review card is an exit from drilling, not a third session length. */
-.entry.review strong {
-  font-size: var(--font-body);
-}
-
-.entry.primary small {
-  color: rgb(255 255 255 / 78%);
 }
 
 .entry:disabled {

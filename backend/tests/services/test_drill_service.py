@@ -98,6 +98,26 @@ def test_fresh_install_drills_at_the_level_settings_reports(db_session):
     assert reported["onboarded"] is False
 
 
+def test_a_fresh_install_opens_with_the_daily_scene(db_session):
+    service = build_service(db_session)
+    session = service.start_session()
+    scenario = service.repo.find_scenario_by_id(session.scenario_id)
+    assert scenario.slug == "daily.greeting"
+
+
+def test_starting_again_continues_with_the_scene_resting_longest(db_session):
+    repo = Repo(db_session)
+    service = build_service(db_session)
+    first = service.start_session()
+    # Every scene gets its turn, stamped in the past so the order is not a clock race.
+    for index in range(15):
+        row = service.start_session()
+        repo.update_session(row.id, started_at=naive_utcnow() - timedelta(minutes=index + 1))
+    repo.update_session(first.id, started_at=naive_utcnow() - timedelta(days=30))
+    # With all sixteen practiced, the one left alone longest comes back.
+    assert service.start_session().scenario_id == first.scenario_id
+
+
 class FragmentLLM(FakeLLM):
     """A blocking item whose sayable_version is a fragment, which is what the coach does when it
     only names the broken word instead of rewriting the sentence."""

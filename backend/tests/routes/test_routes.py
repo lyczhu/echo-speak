@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from app.adapters.errors import ProviderError
 from app.deps import get_review_service, get_service
 from app.main import app
@@ -128,3 +130,24 @@ def test_a_rejected_review_take_is_a_400(client):
         app.dependency_overrides.clear()
     assert response.status_code == 400
     assert response.json()["detail"] == "没有录到声音，请再说一次"
+
+
+class CaptureSession:
+    def __init__(self) -> None:
+        self.slug: str | None = "unset"
+
+    def start_session(self, slug: str | None = "unset") -> SimpleNamespace:
+        self.slug = slug
+        return SimpleNamespace(id="s1", difficulty=2)
+
+
+def test_a_session_without_a_slug_leaves_the_scene_choice_to_the_server(client):
+    service = CaptureSession()
+    app.dependency_overrides[get_service] = lambda: service
+    try:
+        response = client.post("/api/sessions", json={})
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 200
+    assert response.json() == {"sessionId": "s1", "difficulty": 2}
+    assert service.slug is None

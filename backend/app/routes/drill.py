@@ -8,7 +8,8 @@ router = APIRouter(prefix="/api")
 
 
 class SessionIn(BaseModel):
-    scenarioSlug: str = "daily.greeting"
+    # Omitted by the home screen: the server then continues the scene rotation on its own.
+    scenarioSlug: str | None = None
 
 
 class ManualIn(BaseModel):
