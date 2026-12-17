@@ -91,10 +91,16 @@ const assisted = computed(
 )
 // Once the sentence stands alone it is the model to copy, not part of a review.
 const sentenceOnly = computed(() => isRepeat.value || showingTarget.value)
-const leadFeedback = computed(() => result.value?.feedback[0])
-const extraReasons = computed(() =>
-  (result.value?.feedback ?? []).slice(1).map((item) => item.reasonZh),
-)
+// The card shows one sentence, so only the reason attached to that sentence applies; a reason for
+// another item's sentence would describe a change the learner never sees.
+const targetReason = computed(() => {
+  const items = result.value?.feedback ?? []
+  return (
+    items.find((item) => item.sayableVersion === repeatTarget.value)?.reasonZh ??
+    items[0]?.reasonZh ??
+    ''
+  )
+})
 const reasons = computed(() => (result.value?.feedback ?? []).map((item) => item.reasonZh))
 // A scored take can always be taken again: the reference sentence is still there, so saying it a
 // second time is the only way to clear a phone that was read wrong.
@@ -329,8 +335,10 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
         <article v-else-if="!sentenceOnly && repeatTarget" class="task">
           <p class="step">这样说</p>
           <h2 class="sayable">{{ repeatTarget }}</h2>
-          <p v-if="leadFeedback" class="hint">为什么　{{ leadFeedback.reasonZh }}</p>
-          <p v-if="extraReasons.length" class="hint">{{ extraReasons.join('；') }}</p>
+          <template v-if="targetReason">
+            <p class="label">为什么</p>
+            <p class="reason">{{ targetReason }}</p>
+          </template>
         </article>
 
         <!-- A retake or a reading take is scored phone by phone, never rewritten. -->
@@ -485,6 +493,12 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
   margin: 0;
   color: var(--c-muted);
   font-size: var(--font-small);
+}
+
+/* The reason is what the sentence changes; it reads as content, not as a second label. */
+.reason {
+  margin: 0;
+  line-height: 1.5;
 }
 
 .quiet {
