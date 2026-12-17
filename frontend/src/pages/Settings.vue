@@ -2,38 +2,28 @@
 import { onMounted, ref } from 'vue'
 
 import { api } from '../lib/api'
-
-type LevelEvent = { fromLevel: number; toLevel: number; reason: string }
+import { movedLabel, reasonLabel, type LevelEvent } from '../lib/level'
 
 // No default: a placeholder level would flash the wrong difficulty before the server answers.
 const level = ref<number>()
+const speakingLevel = ref<number>()
 const history = ref<LevelEvent[]>([])
 const spokenTodayMs = ref(0)
 const activeDays = ref(0)
 const busy = ref(false)
 const failure = ref('')
 
-// The level event stores the tap itself as the reason, so the keys are the two manual choices,
-// not the "manual" source.
-const REASON: Record<string, string> = {
-  too_hard: '觉得太难，手动降档',
-  too_easy: '觉得太简单，手动升档',
-  auto_up: '连续两次通过，自动升档',
-  auto_down: '这次没听懂，自动降档',
-  'retell failed': '复述没通过，自动降档',
-  self_select: '首次自选',
-  'skipped, default D1': '跳过，默认从 D1 开始',
-}
-
 async function refresh() {
   try {
     const data = await api.get<{
       level: number
+      speakingLevel: number
       history: LevelEvent[]
       spokenTodayMs: number
       activeDaysLastWeek: number
     }>('/api/settings')
     level.value = data.level
+    speakingLevel.value = data.speakingLevel
     history.value = data.history
     spokenTodayMs.value = data.spokenTodayMs
     activeDays.value = data.activeDaysLastWeek
@@ -77,11 +67,25 @@ async function adjust(kind: 'too_hard' | 'too_easy') {
 
     <article class="card">
       <h2>难度</h2>
-      <p class="stat">当前表达档 <strong>D{{ level ?? '-' }}</strong></p>
+      <div class="levels">
+        <p class="stat">
+          <small>听力档</small>
+          <strong>D{{ level ?? '-' }}</strong>
+          <span>音频语速与句长</span>
+        </p>
+        <p class="stat">
+          <small>表达档</small>
+          <strong>D{{ speakingLevel ?? '-' }}</strong>
+          <span>回答的用词与句式</span>
+        </p>
+      </div>
+      <p class="note">表达档按重说是否采纳自动调整；下面只调听力档。</p>
       <div class="row">
-        <button class="ghost" type="button" :disabled="busy" @click="adjust('too_hard')">太难</button>
+        <button class="ghost" type="button" :disabled="busy" @click="adjust('too_hard')">
+          听力太难
+        </button>
         <button class="ghost" type="button" :disabled="busy" @click="adjust('too_easy')">
-          太简单
+          听力太简单
         </button>
       </div>
     </article>
@@ -91,8 +95,8 @@ async function adjust(kind: 'too_hard' | 'too_easy') {
       <p v-if="history.length === 0" class="empty">还没有调整过档位。</p>
       <ul v-else>
         <li v-for="(event, index) in history" :key="index">
-          <span class="moved">D{{ event.fromLevel }} → D{{ event.toLevel }}</span>
-          <small>{{ REASON[event.reason] ?? event.reason }}</small>
+          <span class="moved">{{ movedLabel(event) }}</span>
+          <small>{{ reasonLabel(event) }}</small>
         </li>
       </ul>
     </article>
@@ -140,15 +144,44 @@ h2 {
 }
 
 .figures small,
-.stat,
 .empty,
 li small {
   color: var(--c-muted);
   font-size: var(--font-small);
 }
 
+.levels {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+}
+
 .stat {
+  display: grid;
+  gap: 2px;
   margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: var(--c-bg);
+}
+
+.stat small,
+.stat span {
+  color: var(--c-muted);
+  font-size: 12px;
+}
+
+.stat strong {
+  color: var(--c-text);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.note {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: var(--font-small);
 }
 
 .row {

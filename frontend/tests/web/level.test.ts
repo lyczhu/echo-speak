@@ -1,0 +1,36 @@
+import { expect, test } from 'vitest'
+
+import { movedLabel, reasonLabel, type LevelEvent } from '../../src/lib/level'
+
+function event(overrides: Partial<LevelEvent> = {}): LevelEvent {
+  return {
+    fromLevel: 1,
+    toLevel: 2,
+    reason: 'auto_up',
+    dimension: 'listening',
+    ...overrides,
+  }
+}
+
+test('the movement label names the axis', () => {
+  expect(movedLabel(event({ dimension: 'speaking', fromLevel: 2, toLevel: 1 }))).toBe(
+    '表达 D2 → D1',
+  )
+  expect(movedLabel(event())).toBe('听力 D1 → D2')
+})
+
+test('the same reason reads differently on each axis', () => {
+  expect(reasonLabel(event())).toBe('连续两次复述通过，自动升档')
+  expect(reasonLabel(event({ dimension: 'speaking' }))).toBe('连续两次表达稳定，自动升档')
+  expect(reasonLabel(event({ reason: 'auto_down' }))).toBe('这次复述没通过，自动降档')
+  expect(reasonLabel(event({ reason: 'auto_down', dimension: 'speaking' }))).toBe(
+    '重说未采纳或阻塞较多，自动降档',
+  )
+})
+
+test('manual and self-select reasons keep their labels', () => {
+  expect(reasonLabel(event({ reason: 'too_hard', fromLevel: 2, toLevel: 1 }))).toBe(
+    '觉得太难，手动降听力档',
+  )
+  expect(reasonLabel(event({ reason: 'self_select', fromLevel: 2, toLevel: 2 }))).toBe('首次自选')
+})
