@@ -6,6 +6,14 @@ from sqlalchemy.pool import StaticPool
 
 from app.db.models import Base
 from app.main import app
+from app.settings import settings
+
+
+@pytest.fixture(autouse=True)
+def isolated_data_dir(tmp_path, monkeypatch):
+    """Stored clips are read from settings at call time, so a test that saves one would otherwise
+    drop it next to the real recordings and survive the run."""
+    monkeypatch.setattr(settings, "data_dir", tmp_path / "data")
 
 
 @pytest.fixture
