@@ -1005,3 +1005,69 @@ def test_a_failed_retell_drop_persists_to_the_user(db_session):
         session_id=session.id, kind="listen_retell", audio=FAKE_AUDIO, ext="wav", duration_ms=4000
     )
     assert service.repo.ensure_user().listening_level == 2
+
+
+def add_retell_session(service, *, ok: bool):
+    session = service.repo.insert_session(
+        scenario_id=None, difficulty=service.repo.ensure_user().listening_level
+    )
+    service.repo.insert_turn(
+        session_id=session.id, index=0, kind="listen_retell", transcript="x", retell_ok=ok
+    )
+    return session
+
+
+def test_manual_listening_level_holds_until_three_conflicting_sessions(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(3)
+    service.adjust_level("too_hard")
+    assert service.repo.ensure_user().listening_level == 2
+
+    for _ in range(2):
+        session = add_retell_session(service, ok=True)
+        service.finish_session(session.id)
+        assert service.repo.ensure_user().listening_level == 2
+
+    third = add_retell_session(service, ok=True)
+    service.finish_session(third.id)
+    # Three good sessions contradict the manual down, so the automatic rule wins.
+    assert service.repo.ensure_user().listening_level == 3
+
+
+def test_manual_down_is_not_overturned_by_sessions_that_agree(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(3)
+    service.adjust_level("too_hard")
+
+    for _ in range(3):
+        session = add_retell_session(service, ok=False)
+        service.finish_session(session.id)
+        assert service.repo.ensure_user().listening_level == 2
+
+
+def test_manual_up_is_overturned_after_three_failing_sessions(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(1)
+    service.adjust_level("too_easy")
+    assert service.repo.ensure_user().listening_level == 2
+
+    for _ in range(2):
+        session = add_retell_session(service, ok=False)
+        service.finish_session(session.id)
+        assert service.repo.ensure_user().listening_level == 2
+
+    third = add_retell_session(service, ok=False)
+    service.finish_session(third.id)
+    assert service.repo.ensure_user().listening_level == 1
+
+
+def test_a_session_that_agrees_resets_the_conflict_streak(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(3)
+    service.adjust_level("too_hard")
+
+    # Good, bad, good, good: only two consecutive conflicts, so the manual level holds.
+    for ok in (True, False, True, True):
+        session = add_retell_session(service, ok=ok)
+        service.finish_session(session.id)
+        assert service.repo.ensure_user().listening_level == 2

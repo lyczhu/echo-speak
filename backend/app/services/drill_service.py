@@ -458,6 +458,9 @@ class DrillService:
         if self.repo.session_had_listening_drop(session_id):
             # The same session must not lower the level a second time at finish.
             level = current
+        elif self.repo.manual_listening_protected():
+            # A manual move stays in force until three consecutive sessions contradict it.
+            level = current
         else:
             level, reason = next_level(current, self.repo.recent_retell_rates(2))
             if reason != "none" and level != current:

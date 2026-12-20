@@ -245,6 +245,43 @@ class Repo:
         )
         return int(self.s.scalar(statement) or 0) > 0
 
+    def manual_listening_protected(self) -> bool:
+        """A manual listening move holds until three consecutive sessions contradict it."""
+        manual = self.s.scalar(
+            select(LevelEvent)
+            .where(LevelEvent.dimension == "listening", LevelEvent.source == "manual")
+            .order_by(LevelEvent.created_at.desc())
+        )
+        if manual is None or manual.to_level == manual.from_level:
+            return False
+
+        direction = 1 if manual.to_level > manual.from_level else -1
+        sessions = self.s.scalars(
+            select(DrillSession)
+            .where(
+                DrillSession.status == "completed",
+                DrillSession.ended_at > manual.created_at,
+            )
+            .order_by(DrillSession.ended_at.desc())
+        ).all()
+        streak = 0
+        for session in sessions:
+            turns = self.s.scalars(
+                select(Turn).where(
+                    Turn.session_id == session.id,
+                    Turn.kind == "listen_retell",
+                    Turn.retell_ok.is_not(None),
+                )
+            ).all()
+            if not turns:
+                break
+            rate = 100.0 * sum(1 for turn in turns if turn.retell_ok) / len(turns)
+            conflict = (direction > 0 and rate < 50) or (direction < 0 and rate >= 80)
+            if not conflict:
+                break
+            streak += 1
+        return streak < 3
+
     def get_user(self) -> User | None:
         return self.s.get(User, "local")
 
