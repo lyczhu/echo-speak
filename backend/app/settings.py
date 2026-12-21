@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     assessment_host: str = "soe.cloud.tencent.com"
     assessment_path: str = "/soe/api"
     assessment_engine: str = "16k_en"
+    # Send pace between 40 ms audio frames; 20 ms scores identically in half the wall time.
+    assessment_pace_ms: int = 20
 
     tts_voice: str = "en-US-AriaNeural"
 

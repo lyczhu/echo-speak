@@ -18,7 +18,6 @@ VOICE_FORMAT_PCM = 0
 # 40 ms packets: 1280 bytes of 16 kHz / 16-bit mono. The service also keeps waiting for audio
 # until a text frame declares the stream over, so both the chunk size and the end marker matter.
 CHUNK_BYTES = 1280
-CHUNK_SECONDS = 0.04
 END_MARKER = '{"type": "end"}'
 # 1.0 is the most lenient age band and keeps mispronounced words above the pass line.
 SCORE_COEFF = 3.5
@@ -66,6 +65,12 @@ def signed_url(
 
 def chunks(pcm: bytes, size: int = CHUNK_BYTES) -> list[bytes]:
     return [pcm[at : at + size] for at in range(0, len(pcm), size)]
+
+
+def send_pace_seconds() -> float:
+    """20 ms halves the wall time of a real-time push with identical scores; 0 drops long clips,
+    so the floor stays at 20 even if the setting asks for less."""
+    return max(20, settings.assessment_pace_ms) / 1000
 
 
 def normalize_soe(payload: dict) -> SentenceAssessment:
@@ -120,7 +125,7 @@ def _assess_once(pcm: bytes, ref_text: str) -> dict:
     try:
         for frame in chunks(pcm):
             ws.send_binary(frame)
-            time.sleep(CHUNK_SECONDS)
+            time.sleep(send_pace_seconds())
         ws.send(END_MARKER)
         while True:
             raw = ws.recv()

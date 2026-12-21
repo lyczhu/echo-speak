@@ -58,7 +58,7 @@ def hint(session_id: str, service: DrillService = Depends(get_service)) -> dict:
 
 
 @router.post("/turns")
-async def submit_turn(
+def submit_turn(
     audio: UploadFile = File(...),
     session_id: str = Form(alias="sessionId"),
     kind: str = Form(...),
@@ -66,7 +66,9 @@ async def submit_turn(
     assisted: bool = Form(False),
     service: DrillService = Depends(get_service),
 ) -> dict:
-    data = await audio.read()
+    # A plain def runs the whole blocking provider chain in the threadpool, so one submission
+    # cannot stall every other request on the event loop.
+    data = audio.file.read()
     ext = (audio.filename or "clip.webm").rsplit(".", 1)[-1].lower()
     try:
         return service.submit_turn(

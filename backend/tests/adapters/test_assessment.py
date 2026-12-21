@@ -1,4 +1,4 @@
-from app.adapters.assessment import chunks, normalize_soe, signed_url
+from app.adapters.assessment import chunks, normalize_soe, send_pace_seconds, signed_url
 from app.settings import settings
 
 # The reference signature is computed over these endpoint values, so they are pinned here rather
@@ -29,6 +29,16 @@ def test_signature_matches_the_reference_vector(monkeypatch):
 
 def test_splits_pcm_into_40ms_frames():
     assert [len(c) for c in chunks(b"\x00" * 3000, 1280)] == [1280, 1280, 440]
+
+
+def test_send_pace_is_configurable_and_never_zero(monkeypatch):
+    monkeypatch.setattr(settings, "assessment_pace_ms", 20)
+    assert send_pace_seconds() == 0.02
+    monkeypatch.setattr(settings, "assessment_pace_ms", 40)
+    assert send_pace_seconds() == 0.04
+    # 0 drops the connection on long clips; the floor holds even if asked for less.
+    monkeypatch.setattr(settings, "assessment_pace_ms", 0)
+    assert send_pace_seconds() == 0.02
 
 
 def test_maps_two_score_scales_onto_one_shape():

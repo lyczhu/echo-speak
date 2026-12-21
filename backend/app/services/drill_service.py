@@ -312,9 +312,9 @@ class DrillService:
             # The question is what the answer has to answer; without it the coach rewrites whatever
             # it is handed, including the question itself when the learner reads it back.
             question = (session.prompt_text or "") if kind == "speak_answer" else ""
-            if assisted:
-                # The learner read the reference answer aloud: it is already the good version, so
-                # asking the coach to improve it would only produce the sentence back again.
+            if assisted or kind == "repeat_after":
+                # A reading take imitates the reference and a retake says a sentence already
+                # given: both are judged on pronunciation alone, never rewritten by the coach.
                 pass
             elif question and echoes_prompt(asr_result.text, question):
                 # Reading the question is a failed attempt, not a sentence to rewrite: no coach call,

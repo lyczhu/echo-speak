@@ -179,6 +179,33 @@ def test_repeat_after_uses_the_server_side_target(db_session):
     ]
 
 
+def test_a_retake_never_asks_the_coach(db_session):
+    class RecordingLLM(FakeLLM):
+        def __init__(self) -> None:
+            self.user = ""
+
+        def json(self, system, user, schema):
+            self.user = user
+            return super().json(system, user, schema)
+
+    seed_scenarios(db_session)
+    llm = RecordingLLM()
+    service = DrillService(
+        Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), llm, hotwords=[]
+    )
+    session = service.start_session("dev.standup")
+    service.submit_turn(
+        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    )
+    asked = llm.user
+    result = service.submit_turn(
+        session_id=session.id, kind="repeat_after", audio=REAL_WAV, ext="wav", duration_ms=6000
+    )
+    # The retake is judged on pronunciation alone: no second coach call, no wording items.
+    assert llm.user == asked
+    assert [item["type"] for item in result["feedback"]] == ["pronunciation"]
+
+
 def test_speak_answer_skips_assessment(db_session):
     service = build_service(db_session)
     session = service.start_session("daily.greeting")
