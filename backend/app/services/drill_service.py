@@ -3,7 +3,7 @@ from urllib.parse import quote
 from app.adapters.errors import ProviderError
 from app.adapters.types import ASRProvider, AssessmentProvider, LLMProvider, TTSProvider
 from app.db.models import Session as DrillSession
-from app.db.models import naive_utcnow
+from app.db.models import User, naive_utcnow
 from app.db.repo import Repo
 from app.domain.coach import (
     COACH_PROMPT_VERSION,
@@ -255,9 +255,6 @@ class DrillService:
                         level_tag="i",
                     )
                 ]
-                # Every retell in this session failed: drop now instead of waiting for the tap count.
-                if session.difficulty > 1:
-                    self._drop_session_level(session, "retell failed")
         else:
             # The question is what the answer has to answer; without it the coach rewrites whatever
             # it is handed, including the question itself when the learner reads it back.
@@ -420,29 +417,22 @@ class DrillService:
         }
 
     # --- settle ---
-    def _drop_session_level(self, session: DrillSession, reason: str) -> None:
-        before = session.difficulty
-        session.difficulty = before - 1
-        session.misses = 0
-        self.repo.update_listening_level(session.difficulty)
-        self.repo.insert_level_event(
-            dimension="listening",
-            from_level=before,
-            to_level=session.difficulty,
-            source="auto",
-            reason=reason,
-            session_id=session.id,
-        )
+    def _drop_session_rate(self, session: DrillSession) -> None:
+        """Slower audio for this session only; the persistent level moves at finish. One drop
+        per session: further taps must not stack a second slowdown."""
+        opening = session.opening_level if session.opening_level is not None else session.difficulty
+        if session.difficulty <= 1 or session.difficulty < opening:
+            return
+        self.repo.update_session(session.id, difficulty=session.difficulty - 1, misses=0)
 
     def report_misunderstood(self, session_id: str) -> dict:
-        """Two taps inside one session drop the level at once; waiting for the session to end
-        leaves the learner stuck in audio they cannot follow."""
+        """Two taps inside one session slow this session's audio at once; waiting for the session
+        to end leaves the learner stuck in audio they cannot follow."""
         session = self.repo.find_session(session_id)
         if session is None:
             raise ValueError(f"unknown session {session_id}")
-        if self.repo.bump_session_miss(session_id) < 2 or session.difficulty <= 1:
-            return {"difficulty": session.difficulty}
-        self._drop_session_level(session, "in-session")
+        if self.repo.bump_session_miss(session_id) >= 2:
+            self._drop_session_rate(session)
         return {"difficulty": session.difficulty}
 
     def finish_session(self, session_id: str) -> dict:
@@ -452,11 +442,15 @@ class DrillService:
             user = self.repo.ensure_user()
             return {"dueChunks": len(self.repo.due_chunks()), "level": user.listening_level}
         self.repo.update_session(session_id, status="completed", ended_at=naive_utcnow())
-        # The end-of-session pass is where two good sessions in a row earn a level up.
-        user = self.repo.ensure_user()
+        level = self._settle_levels(session, self.repo.ensure_user())
+        return {"dueChunks": len(self.repo.due_chunks()), "level": level}
+
+    def _settle_levels(self, session: DrillSession, user: User) -> int:
+        """The only place persistent levels move, so every change can be explained after the
+        session from the evidence it read."""
         current = user.listening_level
-        if self.repo.session_had_listening_drop(session_id):
-            # The same session must not lower the level a second time at finish.
+        if self.repo.session_had_listening_drop(session.id):
+            # The learner already needed slower audio here; finish must not punish the same session.
             level = current
         elif self.repo.manual_listening_protected():
             # A manual move stays in force until three consecutive sessions contradict it.
@@ -470,24 +464,26 @@ class DrillService:
                     from_level=current,
                     to_level=level,
                     source="auto",
-                    reason=reason,
+                    reason="retell_miss" if reason == "auto_down" else reason,
                 )
 
         speaking = user.speaking_level
         speaking_level, speaking_reason = next_speaking_level(
-            speaking, self.repo.recent_expression_stats(2)
+            speaking, self.repo.recent_expression_stats(2), listening=level
         )
-        if speaking_reason != "none" and speaking_level != speaking:
+        # A listening drop can leave expression above it; the invariant holds after every settle.
+        speaking_level = min(speaking_level, level)
+        if speaking_level != speaking:
             self.repo.update_speaking_level(speaking_level)
             self.repo.insert_level_event(
                 dimension="speaking",
                 from_level=speaking,
                 to_level=speaking_level,
                 source="auto",
-                reason=speaking_reason,
-                session_id=session_id,
+                reason=speaking_reason if speaking_reason != "none" else "auto_down",
+                session_id=session.id,
             )
-        return {"dueChunks": len(self.repo.due_chunks()), "level": level}
+        return level
 
     def library(self) -> dict:
         return {
@@ -523,22 +519,48 @@ class DrillService:
             ],
         }
 
-    def adjust_level(self, manual: str) -> dict:
-        # "Too hard / too easy" is about the audio just heard, so it moves the listening level;
-        # the speaking level follows from it.
-        current = self.repo.ensure_user().listening_level
+    def adjust_level(self, manual: str, dimension: str = "listening") -> dict:
+        # "Too hard / too easy" moves the axis it names; expression stays at or below listening.
+        user = self.repo.ensure_user()
+        if dimension == "speaking":
+            current = user.speaking_level
+            level, reason = next_level(current, [], manual)
+            level = min(level, user.listening_level)
+            if reason == "none" or level == current:
+                return {"level": user.listening_level, "speakingLevel": current}
+            self.repo.update_speaking_level(level)
+            self.repo.insert_level_event(
+                dimension="speaking",
+                from_level=current,
+                to_level=level,
+                source="manual",
+                reason="manual",
+            )
+            return {"level": user.listening_level, "speakingLevel": level}
+
+        current = user.listening_level
         level, reason = next_level(current, [], manual)
-        if reason == "none":
-            return {"level": current}
+        if reason == "none" or level == current:
+            return {"level": current, "speakingLevel": user.speaking_level}
         self.repo.update_listening_level(level)
         self.repo.insert_level_event(
             dimension="listening",
             from_level=current,
             to_level=level,
             source="manual",
-            reason=manual,
+            reason="manual",
         )
-        return {"level": level}
+        speaking = user.speaking_level
+        if speaking > level:
+            self.repo.update_speaking_level(level)
+            self.repo.insert_level_event(
+                dimension="speaking",
+                from_level=speaking,
+                to_level=level,
+                source="auto",
+                reason="auto_down",
+            )
+        return {"level": level, "speakingLevel": min(speaking, level)}
 
     def complete_onboard(self, level: int, skipped: bool = False) -> dict:
         previous = self.repo.ensure_user().listening_level

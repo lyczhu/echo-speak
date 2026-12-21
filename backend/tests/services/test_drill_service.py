@@ -555,18 +555,28 @@ def test_retell_ok_judges_content_words_only():
     assert not retell_ok("I do not know", "What did you work on yesterday?")
 
 
-def test_two_misunderstandings_drop_the_session_level(db_session):
+def test_two_misunderstandings_slow_only_this_session(db_session):
     service = build_service(db_session)
     service.repo.mark_onboarded(3)
     session = service.start_session("dev.standup")
     assert session.difficulty == 3
-    # One tap is noise; two inside one session drops the level without waiting for the session to end.
+    # One tap is noise; two inside one session slow the audio without waiting for the session to end.
     service.report_misunderstood(session.id)
     assert session.difficulty == 3
     service.report_misunderstood(session.id)
     assert session.difficulty == 2
-    # The drop has to stick for the next session, not just this one.
-    assert service.repo.ensure_user().listening_level == 2
+    # The persistent level is settled at finish; the next session opens at the user's level.
+    assert service.repo.ensure_user().listening_level == 3
+    assert service.start_session("dev.standup").difficulty == 3
+
+
+def test_a_session_slows_down_at_most_once(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(3)
+    session = service.start_session("dev.standup")
+    for _ in range(4):
+        service.report_misunderstood(session.id)
+    assert session.difficulty == 2
 
 
 def test_llm_failure_still_saves_the_turn(db_session):
@@ -979,20 +989,23 @@ def test_a_recurring_missing_chunk_is_forced_into_the_feedback(db_session):
 def test_finishing_after_an_in_session_drop_does_not_drop_again(db_session):
     service = build_service(db_session)
     service.repo.mark_onboarded(3)
+    earlier = add_retell_session(service, ok=False)
+    service.finish_session(earlier.id)
+
     session = service.start_session("dev.standup")
     service.repo.insert_turn(
         session_id=session.id, index=0, kind="listen_retell", transcript="x", retell_ok=False
     )
     service.report_misunderstood(session.id)
     service.report_misunderstood(session.id)
-    assert service.repo.ensure_user().listening_level == 2
+    assert session.difficulty == 2
 
     service.finish_session(session.id)
-    # The same session must not trigger a second drop at finish.
-    assert service.repo.ensure_user().listening_level == 2
+    # Two failed sessions would settle a drop, but this one already slowed its own audio.
+    assert service.repo.ensure_user().listening_level == 3
 
 
-def test_a_failed_retell_drop_persists_to_the_user(db_session):
+def test_a_failed_retell_does_not_move_the_level(db_session):
     seed_scenarios(db_session)
     service = DrillService(
         Repo(db_session), WrongASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
@@ -1004,7 +1017,76 @@ def test_a_failed_retell_drop_persists_to_the_user(db_session):
     service.submit_turn(
         session_id=session.id, kind="listen_retell", audio=FAKE_AUDIO, ext="wav", duration_ms=4000
     )
+    # A single miss is evidence for the finish settlement, not an immediate drop.
+    assert service.repo.ensure_user().listening_level == 3
+    assert session.difficulty == 3
+
+
+def test_two_failed_sessions_settle_a_drop_at_finish(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(3)
+    first = add_retell_session(service, ok=False)
+    service.finish_session(first.id)
+    assert service.repo.ensure_user().listening_level == 3
+
+    second = add_retell_session(service, ok=False)
+    service.finish_session(second.id)
     assert service.repo.ensure_user().listening_level == 2
+    events = [
+        row
+        for row in service.repo.level_history()
+        if row.dimension == "listening" and row.source == "auto"
+    ]
+    assert [(row.from_level, row.to_level, row.reason) for row in events] == [(3, 2, "retell_miss")]
+
+
+def test_manual_adjustment_writes_the_manual_reason(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(2)
+    service.adjust_level("too_hard")
+    event = service.repo.level_history()[0]
+    assert (event.source, event.reason) == ("manual", "manual")
+
+
+def test_a_speaking_upgrade_stops_at_the_listening_level(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(2)
+    service.repo.update_speaking_level(2)
+    for _ in range(2):
+        session = add_expression_session(service, repeat_ok=True)
+        service.finish_session(session.id)
+    assert service.repo.ensure_user().speaking_level == 2
+
+
+def test_manual_speaking_adjustment_is_capped_by_listening(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(2)
+    got = service.adjust_level("too_easy", dimension="speaking")
+    assert got["speakingLevel"] == 2
+    # Already at the listening level: another "too easy" must not pass it.
+    got = service.adjust_level("too_easy", dimension="speaking")
+    assert got["speakingLevel"] == 2
+    events = [row for row in service.repo.level_history() if row.dimension == "speaking"]
+    assert [(row.from_level, row.to_level, row.source, row.reason) for row in events] == [
+        (1, 2, "manual", "manual")
+    ]
+
+
+def test_manual_speaking_too_hard_lowers_only_speaking(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(3)
+    got = service.adjust_level("too_hard", dimension="speaking")
+    assert (got["level"], got["speakingLevel"]) == (3, 1)
+
+
+def test_a_listening_drop_clamps_speaking_with_it(db_session):
+    service = build_service(db_session)
+    service.repo.mark_onboarded(3)
+    service.repo.update_speaking_level(3)
+    got = service.adjust_level("too_hard")
+    assert (got["level"], got["speakingLevel"]) == (2, 2)
+    events = [row for row in service.repo.level_history() if row.dimension == "speaking"]
+    assert [(row.from_level, row.to_level, row.reason) for row in events] == [(3, 2, "auto_down")]
 
 
 def add_retell_session(service, *, ok: bool):

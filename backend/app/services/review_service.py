@@ -42,7 +42,9 @@ class ReviewService:
         if not due:
             return {"done": True, "remaining": 0}
         chunk = due[0]
-        rate = SPEED_BY_LEVEL[self.repo.ensure_user().speaking_level]
+        # A review is heard before it is said: the clip's speed follows the listening level,
+        # the same axis that drives a drill's question audio.
+        rate = SPEED_BY_LEVEL[self.repo.ensure_user().listening_level]
         # Warm the clip the same way a task does, so the first tap is instant.
         audio_unavailable = False
         try:

@@ -63,7 +63,11 @@ class Repo:
         self, *, scenario_id: str | None, difficulty: int, type: str = "scenario"
     ) -> DrillSession:
         row = DrillSession(
-            type=type, scenario_id=scenario_id, difficulty=difficulty, status="active"
+            type=type,
+            scenario_id=scenario_id,
+            difficulty=difficulty,
+            opening_level=difficulty,
+            status="active",
         )
         self.s.add(row)
         self.s.commit()
@@ -233,17 +237,12 @@ class Repo:
         return list(self.s.scalars(select(LevelEvent).order_by(LevelEvent.created_at.desc())).all())
 
     def session_had_listening_drop(self, session_id: str) -> bool:
-        """Whether an in-session signal already moved the listening level for this session."""
-        statement = (
-            select(func.count())
-            .select_from(LevelEvent)
-            .where(
-                LevelEvent.session_id == session_id,
-                LevelEvent.dimension == "listening",
-                LevelEvent.source == "auto",
-            )
-        )
-        return int(self.s.scalar(statement) or 0) > 0
+        """Whether this session already slowed its audio below the level it opened at."""
+        session = self.find_session(session_id)
+        if session is None:
+            return False
+        opening = session.opening_level if session.opening_level is not None else session.difficulty
+        return session.difficulty < opening
 
     def manual_listening_protected(self) -> bool:
         """A manual listening move holds until three consecutive sessions contradict it."""

@@ -14,6 +14,7 @@ class SessionIn(BaseModel):
 
 class ManualIn(BaseModel):
     manual: str
+    dimension: str = "listening"
 
 
 class LevelIn(BaseModel):
@@ -103,7 +104,9 @@ def settings_view(service: DrillService = Depends(get_service)) -> dict:
 
 @router.patch("/settings")
 def adjust(body: ManualIn, service: DrillService = Depends(get_service)) -> dict:
-    return service.adjust_level(body.manual)
+    if body.dimension not in ("listening", "speaking"):
+        raise HTTPException(400, f"unknown dimension {body.dimension}")
+    return service.adjust_level(body.manual, dimension=body.dimension)
 
 
 @router.get("/tts")

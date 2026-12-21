@@ -91,6 +91,8 @@ def test_the_queue_is_empty_when_nothing_is_due(db_session):
 
 def test_the_oldest_due_chunk_is_served_with_a_warmed_clip(db_session):
     repo = Repo(db_session)
+    # Listening 3 vs speaking 2: the clip must follow the listening axis, not the speaking one.
+    repo.mark_onboarded(3)
     now = naive_utcnow()
     repo.upsert_chunk(text_en="Later.", intent_zh="重说通过", due_at=now)
     repo.upsert_chunk(text_en=CHUNK_TEXT, intent_zh="重说通过", due_at=now - timedelta(minutes=5))
@@ -101,7 +103,7 @@ def test_the_oldest_due_chunk_is_served_with_a_warmed_clip(db_session):
     assert task["done"] is False
     assert task["textEn"] == CHUNK_TEXT
     assert task["remaining"] == 2
-    rate = SPEED_BY_LEVEL[repo.ensure_user().speaking_level]
+    rate = SPEED_BY_LEVEL[repo.ensure_user().listening_level]
     assert tts.calls == [(CHUNK_TEXT, rate)]
     assert task["audioUrl"] == f"/api/tts?text={quote(CHUNK_TEXT)}&rate={rate}"
 

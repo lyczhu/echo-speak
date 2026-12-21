@@ -34,11 +34,14 @@ async function refresh() {
 
 onMounted(refresh)
 
-async function adjust(kind: 'too_hard' | 'too_easy') {
+async function adjust(kind: 'too_hard' | 'too_easy', dimension: 'listening' | 'speaking') {
   busy.value = true
   failure.value = ''
   try {
-    await api.patch<{ level: number }>('/api/settings', { manual: kind })
+    await api.patch<{ level: number; speakingLevel: number }>('/api/settings', {
+      manual: kind,
+      dimension,
+    })
     // The change writes a level event, so the history has to come from the server again.
     await refresh()
   } catch (err) {
@@ -79,13 +82,21 @@ async function adjust(kind: 'too_hard' | 'too_easy') {
           <span>回答的用词与句式</span>
         </p>
       </div>
-      <p class="note">表达档按重说是否采纳自动调整；下面只调听力档。</p>
+      <p class="note">表达档按重说是否采纳自动调整，也可手动微调；表达档不会超过听力档。</p>
       <div class="row">
-        <button class="ghost" type="button" :disabled="busy" @click="adjust('too_hard')">
+        <button class="ghost" type="button" :disabled="busy" @click="adjust('too_hard', 'listening')">
           听力太难
         </button>
-        <button class="ghost" type="button" :disabled="busy" @click="adjust('too_easy')">
+        <button class="ghost" type="button" :disabled="busy" @click="adjust('too_easy', 'listening')">
           听力太简单
+        </button>
+      </div>
+      <div class="row">
+        <button class="ghost" type="button" :disabled="busy" @click="adjust('too_hard', 'speaking')">
+          表达太难
+        </button>
+        <button class="ghost" type="button" :disabled="busy" @click="adjust('too_easy', 'speaking')">
+          表达太简单
         </button>
       </div>
     </article>

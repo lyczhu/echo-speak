@@ -27,16 +27,19 @@ def next_level(
         return clamp(current + 1), "manual"
 
     last_two = recent_scores[-2:]
-    # A session that mostly failed to understand is a downgrade, even if the previous one was fine.
-    if last_two and last_two[-1] < 50:
+    # One bad session can be a single misheard sentence; two in a row is the downgrade evidence.
+    if len(last_two) == 2 and all(score < 50 for score in last_two):
         return clamp(current - 1), "auto_down"
     if len(last_two) == 2 and all(score >= 80 for score in last_two) and current < 3:
         return clamp(current + 1), "auto_up"
     return current, "none"
 
 
-def next_speaking_level(current: Level, recent: list[ExpressionSession]) -> tuple[Level, Reason]:
-    """Expression moves on its own evidence: wording feedback and whether the retake landed."""
+def next_speaking_level(
+    current: Level, recent: list[ExpressionSession], listening: Level
+) -> tuple[Level, Reason]:
+    """Expression moves on its own evidence: wording feedback and whether the retake landed.
+    Understanding leads production, so an upgrade never passes the listening level."""
     if not recent:
         return current, "none"
 
@@ -52,7 +55,7 @@ def next_speaking_level(current: Level, recent: list[ExpressionSession]) -> tupl
         len(window) == 2
         and all(session.blocking <= SPEAKING_QUIET_LIMIT for session in window)
         and all(session.adopted == session.repeats for session in window)
-        and current < 3
+        and current < listening
     ):
         return clamp(current + 1), "auto_up"
     return current, "none"

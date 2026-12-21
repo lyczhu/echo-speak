@@ -72,7 +72,9 @@ class Session(OwnedMixin, Base):
     material_id: Mapped[str | None] = mapped_column(ForeignKey("material.id"), nullable=True)
     scenario_id: Mapped[str | None] = mapped_column(ForeignKey("scenario.id"), nullable=True)
     difficulty: Mapped[int] = mapped_column(Integer)
-    # "I don't understand" taps in this session; two of them drop the level immediately.
+    # The level this session opened at; an in-session slowdown is difficulty < opening_level.
+    opening_level: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # "I don't understand" taps in this session; two of them slow this session down.
     misses: Mapped[int] = mapped_column(Integer, default=0)
     # The sentence this session was actually built on; retelling is judged against it.
     prompt_text: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -169,7 +171,9 @@ class LevelEvent(OwnedMixin, Base):
     from_level: Mapped[int] = mapped_column(Integer)
     to_level: Mapped[int] = mapped_column(Integer)
     source: Mapped[str] = mapped_column(String)  # self_select / auto / manual
-    reason: Mapped[str] = mapped_column(String)  # auto_up / auto_down / in_session / skipped
+    reason: Mapped[str] = mapped_column(
+        String
+    )  # auto_up / auto_down / retell_miss / manual / self_select
     session_id: Mapped[str | None] = mapped_column(String, nullable=True)
 
 

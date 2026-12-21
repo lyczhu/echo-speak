@@ -24,7 +24,7 @@ test('the same reason reads differently on each axis', () => {
   expect(reasonLabel(event({ dimension: 'speaking' }))).toBe('连续两次表达稳定，自动升档')
   expect(reasonLabel(event({ reason: 'auto_down' }))).toBe('这次复述没通过，自动降档')
   expect(reasonLabel(event({ reason: 'auto_down', dimension: 'speaking' }))).toBe(
-    '重说未采纳或阻塞较多，自动降档',
+    '重说未采纳、阻塞较多或听力档下调，自动降档',
   )
 })
 
@@ -33,4 +33,16 @@ test('manual and self-select reasons keep their labels', () => {
     '觉得太难，手动降听力档',
   )
   expect(reasonLabel(event({ reason: 'self_select', fromLevel: 2, toLevel: 2 }))).toBe('首次自选')
+})
+
+test('the converged reason enum reads by direction and evidence', () => {
+  expect(reasonLabel(event({ reason: 'manual', fromLevel: 2, toLevel: 1 }))).toBe(
+    '觉得太难，手动降档',
+  )
+  expect(reasonLabel(event({ reason: 'manual', fromLevel: 1, toLevel: 2 }))).toBe(
+    '觉得太简单，手动升档',
+  )
+  expect(reasonLabel(event({ reason: 'retell_miss', fromLevel: 3, toLevel: 2 }))).toBe(
+    '连续两场复述没通过，自动降听力档',
+  )
 })
