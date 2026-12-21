@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { api } from '../lib/api'
@@ -12,6 +12,12 @@ const spokenTodayMs = ref(0)
 const activeDays = ref(0)
 // Due chunks are their own mode: the count decides whether an entry appears at all.
 const due = ref(0)
+const DAILY_GOAL_SECONDS = 60
+const seconds = computed(() => Math.round(spokenTodayMs.value / 1000))
+// The bar is a pace marker, not a score: cap it so an exceeded goal still reads as full.
+const progress = computed(() =>
+  Math.min(100, Math.round((seconds.value / DAILY_GOAL_SECONDS) * 100)),
+)
 
 onMounted(async () => {
   // A failed settings call must not trap the learner on a screen they cannot leave.
@@ -54,37 +60,70 @@ async function start() {
         <h1>今天</h1>
         <span v-if="level" class="level">D{{ level }}</span>
       </div>
-      <p class="muted">
-        今天开口 {{ Math.round(spokenTodayMs / 1000) }} 秒<template v-if="activeDays > 0">
-          · 近 7 天 {{ activeDays }} 天开口</template>
-      </p>
+      <p class="muted">近 7 天开口 {{ activeDays }} 天</p>
     </header>
 
-    <button class="entry primary" type="button" :disabled="starting" @click="start">
-      <span class="entry-text">
+    <div class="stage">
+      <article class="card">
+        <div class="metric">
+          <p class="label">今天开口</p>
+          <p class="figure">
+            <strong>{{ seconds }}</strong>
+            <span>秒 / 目标 {{ DAILY_GOAL_SECONDS }} 秒</span>
+          </p>
+        </div>
+
+        <div
+          class="progress"
+          role="progressbar"
+          :aria-valuenow="progress"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          :aria-label="`今日开口 ${seconds} 秒，目标 ${DAILY_GOAL_SECONDS} 秒`"
+        >
+          <span :style="{ width: `${progress}%` }"></span>
+        </div>
+
+        <ol class="steps">
+          <li>
+            <span class="dot">听</span>
+            <small>听懂</small>
+          </li>
+          <li class="arrow" aria-hidden="true">→</li>
+          <li>
+            <span class="dot">说</span>
+            <small>回答</small>
+          </li>
+          <li class="arrow" aria-hidden="true">→</li>
+          <li>
+            <span class="dot">改</span>
+            <small>重说</small>
+          </li>
+        </ol>
+      </article>
+    </div>
+
+    <div class="actions">
+      <!-- A review is not a scene: it only says back sentences the learner already produced. -->
+      <RouterLink v-if="due > 0" class="review" to="/review">
+        <span>复习 {{ due }} 句</span>
+        <span class="chevron" aria-hidden="true">›</span>
+      </RouterLink>
+      <button class="primary" type="button" :disabled="starting" @click="start">
         <strong>{{ starting ? '正在准备…' : '开始练习' }}</strong>
-        <small>一个场景，听 → 答 → 改后再说</small>
-      </span>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg>
-    </button>
-
-    <!-- Review is not a scene: it only says back sentences the learner already produced. -->
-    <RouterLink v-if="due > 0" class="entry review" to="/review">
-      <span class="entry-text">
-        <strong>复习 {{ due }} 句</strong>
-        <small>到期语块，听一遍原样说回来</small>
-      </span>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg>
-    </RouterLink>
-
-    <p v-if="failure" class="failure">{{ failure }}</p>
+        <small>一个场景 · 听 → 答 → 改后说</small>
+      </button>
+      <p v-if="failure" class="failure">{{ failure }}</p>
+    </div>
   </section>
 </template>
 
 <style scoped>
 .home {
-  display: grid;
-  gap: var(--space-3);
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .head {
@@ -100,77 +139,171 @@ async function start() {
 
 h1 {
   margin: 0;
-  font-size: var(--font-title);
+  font-size: 30px;
+  font-weight: 700;
 }
 
 .level {
-  padding: 2px var(--space-2);
+  padding: 3px 10px;
+  border: 1px solid var(--c-border);
   border-radius: 999px;
   background: var(--c-surface);
   color: var(--c-muted);
-  font-size: var(--font-small);
+  font-size: 13px;
 }
 
 .muted {
-  margin: var(--space-1) 0 0;
+  margin: 6px 0 0;
   color: var(--c-muted);
-  font-size: var(--font-small);
+  font-size: 13px;
 }
 
-.entry {
+.stage {
+  flex: 1;
   display: flex;
-  min-height: 80px;
   align-items: center;
-  gap: var(--space-3);
+  padding: var(--space-3) 0;
+}
+
+.card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
   padding: var(--space-4);
   border: 1px solid var(--c-border);
   border-radius: var(--radius-lg);
   background: var(--c-surface);
-  color: var(--c-text);
-  font-family: inherit;
-  text-align: left;
-  text-decoration: none;
+  box-shadow: 0 8px 24px rgb(22 24 29 / 6%);
 }
 
-/* The start card is the only way into a session, so it is bigger than the review exit. */
-.entry.primary {
-  min-height: 104px;
-  border-color: transparent;
+.label {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: 13px;
+}
+
+.figure {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 2px 0 0;
+}
+
+.figure strong {
+  font-size: 42px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.figure span {
+  color: var(--c-muted);
+  font-size: 14px;
+}
+
+.progress {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e9edf3;
+}
+
+.progress span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
   background: var(--c-primary);
-  color: #fff;
 }
 
-.entry-text {
+.steps {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0;
+  padding: 2px 4px 0;
+  list-style: none;
+}
+
+.steps li {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 76px;
+}
+
+.steps li.arrow {
+  width: auto;
+  color: #c3c8cf;
+  font-size: 14px;
+}
+
+.dot {
   display: grid;
-  flex: 1;
-  gap: 2px;
-}
-
-.entry-text strong {
-  font-size: var(--font-title);
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border-radius: 50%;
+  background: #eef3ff;
+  color: var(--c-primary);
+  font-size: 15px;
   font-weight: 600;
 }
 
-.entry-text small {
+.steps small {
   color: var(--c-muted);
-  font-size: var(--font-small);
+  font-size: 12px;
 }
 
-.entry.primary small {
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
+}
+
+.review {
+  display: flex;
+  min-height: var(--tap);
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+  color: var(--c-muted);
+  font-size: 14px;
+  text-decoration: none;
+}
+
+.chevron {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.primary {
+  display: flex;
+  min-height: 64px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--c-primary);
+  color: #fff;
+  font-family: inherit;
+  box-shadow: 0 6px 16px rgb(47 111 237 / 28%);
+}
+
+.primary strong {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.primary small {
   color: rgb(255 255 255 / 78%);
+  font-size: 12px;
 }
 
-.entry svg {
-  width: 20px;
-  height: 20px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.entry:disabled {
+.primary:disabled {
   opacity: 0.5;
 }
 

@@ -38,6 +38,9 @@ backend/scripts/phase0/
 # Local run output: acceptance clips, probe audio, reports
 out/
 
+# brainstorm visual companion mockups
+.superpowers/
+
 # test / coverage
 coverage/
 .nyc_output/
