@@ -32,6 +32,7 @@ from app.lib.audio import (
     store_audio,
     to_pcm16k,
 )
+from app.lib.cost import asr_cost, assessment_cost, llm_cost
 from app.lib.log import log_provider
 
 # The daily speaking goal Home measures against; the same 60 s the acceptance uses.
@@ -197,8 +198,9 @@ class DrillService:
                 provider=self.llm.name,
                 model=self.llm.model,
                 prompt_version=HINT_PROMPT_VERSION,
-            ):
+            ) as record:
                 got = answer_hint(session.prompt_text, level, self.llm)
+                self._record_llm_usage(record)
             self.repo.update_session_hint(
                 session_id, question_zh=got.question_zh, model_answer=got.model_answer
             )
@@ -237,7 +239,11 @@ class DrillService:
                 raise ValueError("先看提示再跟读")
 
         with log_provider(
-            self.repo.s, provider=self.asr.name, model=self.asr.model, input_units=len(audio)
+            self.repo.s,
+            provider=self.asr.name,
+            model=self.asr.model,
+            input_units=len(audio),
+            cost_estimate=asr_cost(len(audio)),
         ):
             try:
                 asr_result = self.asr.transcribe(audio, ext=ext, hotwords=self.hotwords)
@@ -263,6 +269,7 @@ class DrillService:
                 provider=self.assessment.name,
                 model=self.assessment.model,
                 input_units=len(pcm) // 32_000,
+                cost_estimate=assessment_cost(),
             ):
                 try:
                     assessment = self.assessment.assess_sentence(pcm, target_text)
@@ -320,7 +327,7 @@ class DrillService:
                         provider=self.llm.name,
                         model=self.llm.model,
                         prompt_version=COACH_PROMPT_VERSION,
-                    ):
+                    ) as record:
                         drafts = analyze_turn(
                             asr_result.text,
                             level,
@@ -330,6 +337,7 @@ class DrillService:
                             if kind == "speak_answer"
                             else [],
                         )
+                        self._record_llm_usage(record)
                 except Exception:  # noqa: BLE001
                     # The audio and transcript are still worth keeping: analysis can be re-run offline.
                     pending = True
@@ -349,20 +357,6 @@ class DrillService:
             else []
         )
         chosen = (pronounced + drafts)[:2]
-        # Blocking items are what the repeat turn exists for, but a fragment names the fix without
-        # giving a sentence to say back, so only targets that pass can_be_repeat_target are marked.
-        blocking = [item for item in chosen if item.severity == "blocking"]
-        # An assisted take has nothing to say back: the sentence was the reference already.
-        targetable = (
-            []
-            if assisted
-            else [
-                item
-                for item in (blocking or chosen[:1])
-                if can_be_repeat_target(item.sayable_version)
-            ]
-        )
-        shown = {id(item) for item in targetable[:2]}
 
         turn = self.repo.insert_turn(
             session_id=session_id,
@@ -379,22 +373,7 @@ class DrillService:
             analyze_pending=pending,
             assisted=assisted,
         )
-        self.repo.insert_feedback(
-            [
-                {
-                    "turn_id": turn.id,
-                    "type": item.type,
-                    "severity": item.severity,
-                    "span": item.span,
-                    "sayable_version": item.sayable_version,
-                    "advanced_version": item.advanced_version or None,
-                    "reason_zh": item.reason_zh,
-                    "level_tag": item.level_tag,
-                    "show_in_repeat": id(item) in shown,
-                }
-                for item in chosen
-            ]
-        )
+        self._store_feedback(turn.id, chosen, assisted=assisted)
         if pitch:
             self.repo.bump_weakness("phoneme", phoneme_key(*pitch))
         if kind == "repeat_after" and target_text and not retell_ok(asr_result.text, target_text):
@@ -447,12 +426,87 @@ class DrillService:
             ],
         }
 
+    def _record_llm_usage(self, record: dict) -> None:
+        usage = getattr(self.llm, "last_usage", None)
+        if usage:
+            record["input_units"] = usage[0] + usage[1]
+            record["cost_estimate"] = llm_cost(usage[0], usage[1])
+
+    def _store_feedback(self, turn_id: str, chosen: list[FeedbackDraft], *, assisted: bool) -> None:
+        # Blocking items are what the repeat turn exists for, but a fragment names the fix without
+        # giving a sentence to say back, so only targets that pass can_be_repeat_target are marked.
+        blocking = [item for item in chosen if item.severity == "blocking"]
+        # An assisted take has nothing to say back: the sentence was the reference already.
+        targetable = (
+            []
+            if assisted
+            else [
+                item
+                for item in (blocking or chosen[:1])
+                if can_be_repeat_target(item.sayable_version)
+            ]
+        )
+        shown = {id(item) for item in targetable[:2]}
+        self.repo.insert_feedback(
+            [
+                {
+                    "turn_id": turn_id,
+                    "type": item.type,
+                    "severity": item.severity,
+                    "span": item.span,
+                    "sayable_version": item.sayable_version,
+                    "advanced_version": item.advanced_version or None,
+                    "reason_zh": item.reason_zh,
+                    "level_tag": item.level_tag,
+                    "show_in_repeat": id(item) in shown,
+                }
+                for item in chosen
+            ]
+        )
+
+    def reanalyze_turn(self, turn_id: str) -> bool:
+        """Offline rerun of a saved turn whose coach call failed; returns whether it completed."""
+        turn = self.repo.find_turn(turn_id)
+        if turn is None:
+            raise ValueError(f"unknown turn {turn_id}")
+        if not turn.analyze_pending:
+            return False
+        session = self.repo.find_session(turn.session_id)
+        transcript = turn.transcript or ""
+        question = (session.prompt_text or "") if session and turn.kind == "speak_answer" else ""
+        if turn.assisted or (question and echoes_prompt(transcript, question)):
+            self.repo.update_turn(turn_id, analyze_pending=False)
+            return True
+        try:
+            with log_provider(
+                self.repo.s,
+                provider=self.llm.name,
+                model=self.llm.model,
+                prompt_version=COACH_PROMPT_VERSION,
+            ) as record:
+                drafts = analyze_turn(
+                    transcript,
+                    self.repo.ensure_user().speaking_level,
+                    self.llm,
+                    intent=question,
+                    weaknesses=self.repo.recurring_weaknesses()
+                    if turn.kind == "speak_answer"
+                    else [],
+                )
+                self._record_llm_usage(record)
+        except Exception:  # noqa: BLE001
+            return False
+        self._store_feedback(turn_id, drafts[:2], assisted=turn.assisted)
+        self.repo.update_turn(turn_id, analyze_pending=False)
+        return True
+
     def get_feedback(self, turn_id: str) -> dict:
         turn = self.repo.find_turn(turn_id)
         if turn is None:
             raise ValueError(f"unknown turn {turn_id}")
         return {
             "transcript": turn.transcript,
+            "transcriptEdited": turn.transcript_edited,
             "assessment": turn.assessment,
             "analyzePending": turn.analyze_pending,
             "items": [
@@ -467,6 +521,17 @@ class DrillService:
                 for row in self.repo.feedback_of_turn(turn_id)
             ],
         }
+
+    def edit_transcript(self, turn_id: str, text: str) -> dict:
+        """The learner corrects what ASR heard; the analysis already produced stays as it was."""
+        turn = self.repo.find_turn(turn_id)
+        if turn is None:
+            raise ValueError(f"unknown turn {turn_id}")
+        cleaned = text.strip()
+        if not cleaned:
+            raise ValueError("修正后的文本不能为空")
+        self.repo.update_turn(turn_id, transcript=cleaned, transcript_edited=True)
+        return {"transcript": cleaned, "transcriptEdited": True}
 
     def session_summary(self, session_id: str) -> dict:
         """Everything the result page reviews: each turn with its feedback and recording, plus
@@ -595,6 +660,20 @@ class DrillService:
             ],
         }
 
+    def library_chunks(self, limit: int = 20, offset: int = 0) -> dict:
+        """The full personal corpus, newest first, one page at a time."""
+        return {
+            "items": [
+                {
+                    "textEn": row.text_en,
+                    "intentZh": row.intent_zh,
+                    "scenarioSlug": row.scenario_slug,
+                }
+                for row in self.repo.list_chunks(limit, offset)
+            ],
+            "total": self.repo.count_chunks(),
+        }
+
     # --- level ---
     def settings_view(self) -> dict:
         user = self.repo.ensure_user()
@@ -682,13 +761,29 @@ class DrillService:
         return {"level": level, "speakingLevel": min(speaking, level)}
 
     def complete_onboard(
-        self, level: int, skipped: bool = False, pool: list[str] | None = None
+        self,
+        level: int,
+        skipped: bool = False,
+        pool: list[str] | None = None,
+        recalibrate: bool = False,
     ) -> dict:
         previous = self.repo.ensure_user().listening_level
         if pool is not None:
             known = {row.slug for row in self.repo.list_scenarios()}
             pool = [slug for slug in dict.fromkeys(pool) if slug in known]
+        # mark_onboarded resets speaking to listening - 1; a recalibration starts both axes over.
         self.repo.mark_onboarded(level, pool=pool)
+        if recalibrate:
+            # A fresh manual event keeps the audit trail and restarts the protection count;
+            # history is never deleted.
+            self.repo.insert_level_event(
+                dimension="listening",
+                from_level=previous,
+                to_level=level,
+                source="manual",
+                reason="recalibrate",
+            )
+            return {"ok": True}
         # `source` records who decided, `reason` records why. A skip has to be distinguishable
         # from a real pick, otherwise the history cannot tell "chose D1" from "took the default".
         self.repo.insert_level_event(

@@ -21,10 +21,15 @@ class LevelIn(BaseModel):
     level: int
     skipped: bool = False
     pool: list[str] | None = None
+    recalibrate: bool = False
 
 
 class PoolIn(BaseModel):
     scenarioPool: list[str]
+
+
+class TranscriptIn(BaseModel):
+    text: str
 
 
 @router.post("/sessions")
@@ -84,6 +89,16 @@ def feedback(turn_id: str, service: DrillService = Depends(get_service)) -> dict
         raise HTTPException(404, str(exc)) from exc
 
 
+@router.patch("/turns/{turn_id}/transcript")
+def edit_transcript(
+    turn_id: str, body: TranscriptIn, service: DrillService = Depends(get_service)
+) -> dict:
+    try:
+        return service.edit_transcript(turn_id, body.text)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @router.get("/sessions/{session_id}/summary")
 def summary(session_id: str, service: DrillService = Depends(get_service)) -> dict:
     try:
@@ -108,6 +123,15 @@ def misunderstood(session_id: str, service: DrillService = Depends(get_service))
 @router.get("/library")
 def library(service: DrillService = Depends(get_service)) -> dict:
     return service.library()
+
+
+@router.get("/library/chunks")
+def library_chunks(
+    limit: int = 20, offset: int = 0, service: DrillService = Depends(get_service)
+) -> dict:
+    if not 1 <= limit <= 100 or offset < 0:
+        raise HTTPException(400, "limit must be 1-100 and offset >= 0")
+    return service.library_chunks(limit=limit, offset=offset)
 
 
 @router.get("/settings")
@@ -137,4 +161,6 @@ def tts_audio(
 
 @router.post("/onboard")
 def onboard(body: LevelIn, service: DrillService = Depends(get_service)) -> dict:
-    return service.complete_onboard(body.level, skipped=body.skipped, pool=body.pool)
+    return service.complete_onboard(
+        body.level, skipped=body.skipped, pool=body.pool, recalibrate=body.recalibrate
+    )

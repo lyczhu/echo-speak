@@ -77,6 +77,10 @@ const target = ref('')
 // sentence is the only thing on screen.
 const showingTarget = ref(false)
 const repeated = ref(false)
+// ASR mishears are the learner's to correct; the analysis shown stays as it was.
+const editingTranscript = ref(false)
+const transcriptDraft = ref('')
+const savingTranscript = ref(false)
 
 const progress = computed(() => progressOf(task.value?.kind ?? 'listen_retell'))
 const isListen = computed(() => task.value?.kind === 'listen_retell')
@@ -139,6 +143,7 @@ async function load() {
   target.value = ''
   showingTarget.value = false
   repeated.value = false
+  editingTranscript.value = false
   failure.value = ''
   loading.value = true
   try {
@@ -206,6 +211,29 @@ async function misunderstood() {
     failure.value = (err as Error).message
   } finally {
     busy.value = false
+  }
+}
+
+function startEditTranscript() {
+  transcriptDraft.value = result.value?.transcript ?? ''
+  editingTranscript.value = true
+}
+
+async function saveTranscript() {
+  if (!result.value) return
+  savingTranscript.value = true
+  failure.value = ''
+  try {
+    const got = await api.patch<{ transcript: string }>(
+      `/api/turns/${result.value.turnId}/transcript`,
+      { text: transcriptDraft.value },
+    )
+    result.value.transcript = got.transcript
+    editingTranscript.value = false
+  } catch (err) {
+    failure.value = (err as Error).message
+  } finally {
+    savingTranscript.value = false
   }
 }
 
@@ -324,7 +352,33 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
              copying the sentence, only the sentence stays. -->
         <article v-if="!sentenceOnly" class="line">
           <p class="label">你说的</p>
-          <p class="said">{{ result.transcript }}</p>
+          <template v-if="!editingTranscript">
+            <p class="said">{{ result.transcript }}</p>
+            <button class="quiet edit" type="button" @click="startEditTranscript">
+              识别有误？修正
+            </button>
+          </template>
+          <template v-else>
+            <textarea
+              v-model="transcriptDraft"
+              class="transcript-input"
+              rows="2"
+              aria-label="修正转写文本"
+            ></textarea>
+            <div class="edit-row">
+              <button
+                class="quiet"
+                type="button"
+                :disabled="savingTranscript"
+                @click="saveTranscript"
+              >
+                保存修正
+              </button>
+              <button class="quiet" type="button" @click="editingTranscript = false">
+                取消
+              </button>
+            </div>
+          </template>
         </article>
         <p v-if="result.echo && !sentenceOnly" class="echo">
           这像是在重复我的问题。用一句自己的话回答它，语法不完美也没关系。
@@ -563,6 +617,29 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
 
 .said {
   margin: 0;
+}
+
+.edit {
+  justify-self: start;
+  min-height: 32px;
+  font-size: 12px;
+}
+
+.transcript-input {
+  width: 100%;
+  padding: var(--space-2);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius);
+  background: var(--c-bg);
+  color: var(--c-text);
+  font-family: inherit;
+  font-size: var(--font-body);
+  resize: vertical;
+}
+
+.edit-row {
+  display: flex;
+  gap: var(--space-2);
 }
 
 .meaning {

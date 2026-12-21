@@ -13,6 +13,7 @@ const REASON: Record<string, string> = {
   'retell failed': '复述没通过，自动降听力档',
   'in-session': '会话内两次听不懂，自动降听力档',
   retell_miss: '连续两场复述没通过，自动降听力档',
+  recalibrate: '重新校准起点',
   self_select: '首次自选',
   'skipped, default D1': '跳过，默认从 LV1 开始',
 }

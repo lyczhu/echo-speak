@@ -18,6 +18,11 @@ const due = ref<Chunk[]>([])
 const weak = ref<WeakView[]>([])
 const loaded = ref(false)
 const failure = ref('')
+// The full corpus is paged: only the first page loads with the screen.
+const settled = ref<(Chunk & { scenarioSlug?: string | null })[]>([])
+const settledTotal = ref(0)
+const loadingMore = ref(false)
+const PAGE_SIZE = 20
 
 // Reviewing is listening first: the chunk is played at a slightly slower rate than the drill.
 function chunkAudio(text: string): string {
@@ -39,12 +44,33 @@ onMounted(async () => {
       key: item.key,
       ...describeWeak(item.kind, item.key, item.evidenceCount),
     }))
+    const page = await api.get<{ items: (Chunk & { scenarioSlug?: string | null })[]; total: number }>(
+      `/api/library/chunks?limit=${PAGE_SIZE}&offset=0`,
+    )
+    settled.value = page.items
+    settledTotal.value = page.total
   } catch (err) {
     failure.value = (err as Error).message
   } finally {
     loaded.value = true
   }
 })
+
+async function loadMore() {
+  loadingMore.value = true
+  failure.value = ''
+  try {
+    const page = await api.get<{ items: (Chunk & { scenarioSlug?: string | null })[]; total: number }>(
+      `/api/library/chunks?limit=${PAGE_SIZE}&offset=${settled.value.length}`,
+    )
+    settled.value = [...settled.value, ...page.items]
+    settledTotal.value = page.total
+  } catch (err) {
+    failure.value = (err as Error).message
+  } finally {
+    loadingMore.value = false
+  }
+}
 </script>
 
 <template>
@@ -75,6 +101,32 @@ onMounted(async () => {
         <AudioButton v-if="item.speakable" :src="wordAudio(item.word)" round preload="none" />
       </li>
     </ul>
+
+    <div class="row">
+      <h1>已沉淀</h1>
+      <span v-if="settledTotal" class="count">共 {{ settledTotal }} 句</span>
+    </div>
+    <p v-if="loaded && settledTotal === 0" class="empty">
+      还没有沉淀的语块，重说通过的句子会进这里。
+    </p>
+    <ul v-else>
+      <li v-for="chunk in settled" :key="chunk.textEn">
+        <div class="body">
+          <span class="say">{{ chunk.textEn }}</span>
+          <small>{{ chunk.intentZh }}</small>
+        </div>
+        <AudioButton :src="chunkAudio(chunk.textEn)" round preload="none" />
+      </li>
+    </ul>
+    <button
+      v-if="settled.length < settledTotal"
+      class="more"
+      type="button"
+      :disabled="loadingMore"
+      @click="loadMore"
+    >
+      {{ loadingMore ? '加载中…' : `加载更多（还有 ${settledTotal - settled.length} 句）` }}
+    </button>
 
     <p v-if="failure" class="failure">{{ failure }}</p>
   </section>
@@ -158,5 +210,24 @@ small,
   margin: 0;
   color: var(--c-danger);
   font-size: var(--font-small);
+}
+
+.count {
+  color: var(--c-muted);
+  font-size: var(--font-small);
+}
+
+.more {
+  min-height: var(--tap);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius);
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-family: inherit;
+  font-size: var(--font-small);
+}
+
+.more:disabled {
+  opacity: 0.5;
 }
 </style>

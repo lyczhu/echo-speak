@@ -15,6 +15,7 @@ from app.lib.audio import (
     store_audio,
     to_pcm16k,
 )
+from app.lib.cost import asr_cost, assessment_cost
 from app.lib.log import log_provider
 
 # A review is hearing a sentence you already own, saying it back, and finding out how close you
@@ -71,7 +72,11 @@ class ReviewService:
             raise ValueError(EMPTY_TAKE)
         path, mime = store_audio(audio, ext)
         with log_provider(
-            self.repo.s, provider=self.asr.name, model=self.asr.model, input_units=len(audio)
+            self.repo.s,
+            provider=self.asr.name,
+            model=self.asr.model,
+            input_units=len(audio),
+            cost_estimate=asr_cost(len(audio)),
         ):
             try:
                 asr_result = self.asr.transcribe(audio, ext=ext, hotwords=self.hotwords)
@@ -92,6 +97,7 @@ class ReviewService:
             provider=self.assessment.name,
             model=self.assessment.model,
             input_units=len(pcm) // 32_000,
+            cost_estimate=assessment_cost(),
         ):
             try:
                 assessment = self.assessment.assess_sentence(pcm, chunk.text_en)

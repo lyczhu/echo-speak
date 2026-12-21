@@ -20,6 +20,8 @@ class ChatLLM:
             {"thinking": {"type": settings.llm_thinking}} if settings.llm_thinking else {}
         )
         self._client: OpenAI | None = None
+        # Tokens of the last successful call, for cost accounting by the caller.
+        self.last_usage: tuple[int, int] | None = None
 
     @property
     def client(self) -> OpenAI:
@@ -45,6 +47,12 @@ class ChatLLM:
                     **({"extra_body": self.extra_body} if self.extra_body else {}),
                 )
                 content = resp.choices[0].message.content or ""
+                usage = getattr(resp, "usage", None)
+                if usage is not None:
+                    self.last_usage = (
+                        int(getattr(usage, "prompt_tokens", 0) or 0),
+                        int(getattr(usage, "completion_tokens", 0) or 0),
+                    )
                 start, end = content.find("{"), content.rfind("}")
                 if start == -1 or end <= start:
                     raise ValueError(f"no JSON object in response: {content[:200]}")

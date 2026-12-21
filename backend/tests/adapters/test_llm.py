@@ -25,7 +25,10 @@ class FakeClient:
         self.temperatures.append(kwargs["temperature"])
         self.calls.append(kwargs)
         message = SimpleNamespace(content=self.contents.pop(0))
-        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=message)],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=20),
+        )
 
 
 class BusyClient:
@@ -51,6 +54,12 @@ def test_retries_once_with_zero_temperature():
     llm, fake = build("sorry, no json here", '{"text": "ok"}')
     assert llm.json("system", "user", Answer).text == "ok"
     assert fake.temperatures == [0.2, 0.0]
+
+
+def test_usage_tokens_are_recorded_for_cost_accounting():
+    llm, _ = build('{"text": "ok"}')
+    llm.json("system", "user", Answer)
+    assert llm.last_usage == (10, 20)
 
 
 def test_thinking_is_switched_off_when_configured(monkeypatch):

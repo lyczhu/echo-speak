@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import AudioButton from '../components/AudioButton.vue'
 import ScenarioPool, { type ScenarioCard } from '../components/ScenarioPool.vue'
@@ -23,6 +23,9 @@ const rows = [
 ]
 
 const router = useRouter()
+const route = useRoute()
+// Recalibration re-runs the listening pick and resets both axes; the scene pool stays as it was.
+const recalibrate = route.query.mode === 'recalibrate'
 const busy = ref(false)
 const failure = ref('')
 // Two steps: pick the level by ear, then pick the scenes worth practising.
@@ -46,7 +49,7 @@ async function submit(level: number, skipped: boolean, scenePool?: string[]) {
   busy.value = true
   failure.value = ''
   try {
-    await api.post('/api/onboard', { level, skipped, pool: scenePool })
+    await api.post('/api/onboard', { level, skipped, pool: scenePool, recalibrate })
     router.replace('/')
   } catch (err) {
     failure.value = (err as Error).message
@@ -56,7 +59,7 @@ async function submit(level: number, skipped: boolean, scenePool?: string[]) {
 }
 
 function choose(level: number, skipped = false) {
-  if (skipped || scenarios.value.length === 0) {
+  if (skipped || recalibrate || scenarios.value.length === 0) {
     void submit(level, skipped)
     return
   }
@@ -74,9 +77,13 @@ function confirmPool() {
   <section class="onboard">
     <template v-if="step === 'level'">
       <header class="head">
-        <h1>先挑一个听得懂的版本</h1>
+        <h1>{{ recalibrate ? '重新校准起点' : '先挑一个听得懂的版本' }}</h1>
         <p class="hint">
-          三句话意思一样，只是快慢、句长和用词不同。选一句听着不费力的，之后会随你的表现自动调整。
+          {{
+            recalibrate
+              ? '重听三个版本，选一句听着不费力的；听力档按新选择重置，表达档回到听力档减一。'
+              : '三句话意思一样，只是快慢、句长和用词不同。选一句听着不费力的，之后会随你的表现自动调整。'
+          }}
         </p>
       </header>
 

@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 
 import ScenarioPool, { type ScenarioCard } from '../components/ScenarioPool.vue'
 import { api } from '../lib/api'
 import { LEVEL_DESCRIPTIONS, levelLabel, movedLabel, reasonLabel, type LevelEvent } from '../lib/level'
+
+const router = useRouter()
 
 // No default: a placeholder level would flash the wrong difficulty before the server answers.
 const level = ref<number>()
@@ -114,6 +117,17 @@ async function savePool() {
         </p>
       </div>
       <p class="note">表达档按重说是否采纳自动调整，也可手动微调；表达档不会超过听力档。</p>
+      <div class="row">
+        <button
+          class="ghost"
+          type="button"
+          :disabled="busy"
+          @click="router.push('/onboard?mode=recalibrate')"
+        >
+          重新校准起点
+        </button>
+      </div>
+      <p class="note">重听三档试听；听力档按新选择重置，表达档回到听力档减一，历史记录保留。</p>
       <div class="row">
         <button class="ghost" type="button" :disabled="busy" @click="adjust('too_hard', 'listening')">
           听力太难

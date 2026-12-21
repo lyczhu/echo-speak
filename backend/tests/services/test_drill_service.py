@@ -2,15 +2,17 @@ from datetime import timedelta
 from urllib.parse import quote
 
 import pytest
+from sqlalchemy import select
 
 from app.adapters.errors import ProviderError
 from app.adapters.types import ASRResult, Phoneme, SentenceAssessment, WordAssessment
-from app.db.models import naive_utcnow
+from app.db.models import ProviderLog, naive_utcnow
 from app.db.repo import Repo
 from app.db.seed import seed_scenarios
 from app.domain.coach import FeedbackDraft
 from app.domain.drill import SPEED_BY_LEVEL, retell_ok
 from app.domain.level import ExpressionSession
+from app.lib.cost import asr_cost
 from app.services.drill_service import DrillService
 from tests.helpers.wav import build_wav
 
@@ -579,6 +581,55 @@ def test_a_session_slows_down_at_most_once(db_session):
     assert session.difficulty == 2
 
 
+def test_transcript_correction_keeps_the_analysis(db_session):
+    service = build_service(db_session)
+    session = service.start_session("dev.standup")
+    result = service.submit_turn(
+        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    )
+    before = service.get_feedback(result["turnId"])["items"]
+
+    got = service.edit_transcript(result["turnId"], "  I think it is fine.  ")
+    assert got == {"transcript": "I think it is fine.", "transcriptEdited": True}
+
+    feedback = service.get_feedback(result["turnId"])
+    assert feedback["transcript"] == "I think it is fine."
+    assert feedback["transcriptEdited"] is True
+    # The correction changes what was heard, not what the coach already said about it.
+    assert feedback["items"] == before
+
+
+def test_transcript_correction_rejects_empty_text(db_session):
+    service = build_service(db_session)
+    session = service.start_session("dev.standup")
+    result = service.submit_turn(
+        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    )
+    with pytest.raises(ValueError, match="不能为空"):
+        service.edit_transcript(result["turnId"], "   ")
+    assert service.repo.find_turn(result["turnId"]).transcript_edited is False
+
+
+def test_provider_log_carries_token_usage_and_cost(db_session):
+    class UsageLLM(FakeLLM):
+        last_usage = (1000, 500)
+
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), UsageLLM(), hotwords=[]
+    )
+    session = service.start_session("dev.standup")
+    service.submit_turn(
+        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    )
+    rows = list(db_session.scalars(select(ProviderLog)).all())
+    llm_row = next(row for row in rows if row.provider == "fake-llm")
+    assert llm_row.input_units == 1500
+    assert llm_row.cost_estimate == 6000
+    asr_row = next(row for row in rows if row.provider == "fake-asr")
+    assert asr_row.cost_estimate == asr_cost(len(FAKE_AUDIO))
+
+
 def test_llm_failure_still_saves_the_turn(db_session):
     class BrokenLLM(FakeLLM):
         def json(self, system, user, schema):
@@ -594,6 +645,48 @@ def test_llm_failure_still_saves_the_turn(db_session):
     )
     assert result["analyzePending"] is True
     assert result["transcript"] == ASR_TEXT
+
+
+def test_a_pending_turn_is_analyzed_offline(db_session):
+    class BrokenLLM(FakeLLM):
+        def json(self, system, user, schema):
+            raise RuntimeError("boom")
+
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), BrokenLLM(), hotwords=[]
+    )
+    session = service.start_session("dev.standup")
+    result = service.submit_turn(
+        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    )
+    assert result["analyzePending"] is True
+
+    service.llm = FakeLLM()
+    assert service.reanalyze_turn(result["turnId"]) is True
+    feedback = service.get_feedback(result["turnId"])
+    assert feedback["analyzePending"] is False
+    assert feedback["items"][0]["sayableVersion"] == "I think it is fine."
+    assert feedback["items"][0]["showInRepeat"] is True
+    # A completed turn is not analyzed a second time.
+    assert service.reanalyze_turn(result["turnId"]) is False
+
+
+def test_a_failed_rerun_keeps_the_pending_flag(db_session):
+    class BrokenLLM(FakeLLM):
+        def json(self, system, user, schema):
+            raise RuntimeError("boom")
+
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), BrokenLLM(), hotwords=[]
+    )
+    session = service.start_session("dev.standup")
+    result = service.submit_turn(
+        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    )
+    assert service.reanalyze_turn(result["turnId"]) is False
+    assert service.get_feedback(result["turnId"])["analyzePending"] is True
 
 
 class QuietAssessment(FakeAssessment):
@@ -648,6 +741,22 @@ def test_the_same_sentence_is_stored_once(db_session):
     service.repo.upsert_chunk(text_en="I think it is fine.", intent_zh="重说通过")
     service.repo.upsert_chunk(text_en="I think it is fine.", intent_zh="重说通过")
     assert [item["textEn"] for item in service.library()["due"]] == ["I think it is fine."]
+
+
+def test_the_library_pages_the_full_corpus_newest_first(db_session):
+    service = build_service(db_session)
+    now = naive_utcnow()
+    for index in range(3):
+        service.repo.upsert_chunk(
+            text_en=f"Sentence {index}.",
+            intent_zh="重说通过",
+            created_at=now - timedelta(minutes=index),
+        )
+    page = service.library_chunks(limit=2, offset=0)
+    assert page["total"] == 3
+    assert [item["textEn"] for item in page["items"]] == ["Sentence 0.", "Sentence 1."]
+    rest = service.library_chunks(limit=2, offset=2)
+    assert [item["textEn"] for item in rest["items"]] == ["Sentence 2."]
 
 
 def test_a_drill_listening_turn_always_plays_the_scene_question(db_session):
@@ -1085,6 +1194,28 @@ def test_manual_adjustment_writes_the_manual_reason(db_session):
     service.adjust_level("too_hard")
     event = service.repo.level_history()[0]
     assert (event.source, event.reason) == ("manual", "manual")
+
+
+def test_recalibration_resets_both_levels_and_keeps_history(db_session):
+    service = build_service(db_session)
+    service.complete_onboard(3)
+    service.repo.update_speaking_level(3)
+    service.adjust_level("too_hard")
+    history_before = len(service.repo.level_history())
+
+    service.complete_onboard(1, recalibrate=True)
+    user = service.repo.ensure_user()
+    assert (user.listening_level, user.speaking_level) == (1, 1)
+    event = service.repo.level_history()[0]
+    assert (event.source, event.reason, event.from_level, event.to_level) == (
+        "manual",
+        "recalibrate",
+        2,
+        1,
+    )
+    # The audit trail keeps every earlier event; the new manual event restarts protection.
+    assert len(service.repo.level_history()) == history_before + 1
+    assert service.repo.manual_listening_protected() is True
 
 
 def test_a_speaking_upgrade_stops_at_the_listening_level(db_session):

@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -206,6 +206,14 @@ class Repo:
     def find_turn(self, turn_id: str) -> Turn | None:
         return self.s.get(Turn, turn_id)
 
+    def update_turn(self, turn_id: str, **patch: object) -> None:
+        row = self.find_turn(turn_id)
+        if row is None:
+            return
+        for key, value in patch.items():
+            setattr(row, key, value)
+        self.s.commit()
+
     def last_turn(self, session_id: str) -> Turn | None:
         return self.s.scalars(
             select(Turn).where(Turn.session_id == session_id).order_by(Turn.index.desc())
@@ -260,6 +268,19 @@ class Repo:
 
     def find_chunk(self, chunk_id: str) -> Chunk | None:
         return self.s.get(Chunk, chunk_id)
+
+    def count_chunks(self) -> int:
+        return int(self.s.scalar(select(func.count()).select_from(Chunk)) or 0)
+
+    def list_chunks(self, limit: int, offset: int) -> list[Chunk]:
+        return list(
+            self.s.scalars(
+                select(Chunk)
+                .order_by(Chunk.created_at.desc(), Chunk.text_en)
+                .limit(limit)
+                .offset(offset)
+            ).all()
+        )
 
     def chunks_of_session(self, session_id: str) -> list[Chunk]:
         """Chunks this session earned: a clean retake stores its turn as the source."""
@@ -320,7 +341,12 @@ class Repo:
         self.s.commit()
 
     def level_history(self) -> list[LevelEvent]:
-        return list(self.s.scalars(select(LevelEvent).order_by(LevelEvent.created_at.desc())).all())
+        # created_at has second resolution on SQLite; rowid keeps same-second events in write order.
+        return list(
+            self.s.scalars(
+                select(LevelEvent).order_by(LevelEvent.created_at.desc(), text("rowid DESC"))
+            ).all()
+        )
 
     def session_had_listening_drop(self, session_id: str) -> bool:
         """Whether this session already slowed its audio below the level it opened at."""
@@ -335,7 +361,7 @@ class Repo:
         manual = self.s.scalar(
             select(LevelEvent)
             .where(LevelEvent.dimension == "listening", LevelEvent.source == "manual")
-            .order_by(LevelEvent.created_at.desc())
+            .order_by(LevelEvent.created_at.desc(), text("rowid DESC"))
         )
         if manual is None or manual.to_level == manual.from_level:
             return False
