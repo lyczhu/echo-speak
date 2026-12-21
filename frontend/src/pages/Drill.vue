@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import AudioButton from '../components/AudioButton.vue'
@@ -41,6 +41,7 @@ type TurnResult = {
   // The sentence the learner should say again; empty when there is nothing left to fix.
   repeatTarget?: string | null
   analyzePending: boolean
+  assessment?: unknown
   assessmentSkipped?: boolean
   feedback: FeedbackItem[]
 }
@@ -81,6 +82,12 @@ const repeated = ref(false)
 const editingTranscript = ref(false)
 const transcriptDraft = ref('')
 const savingTranscript = ref(false)
+// The coach and the assessment finish after the submit response; poll until they land.
+const analyzing = ref(false)
+let pollAlive = true
+onUnmounted(() => {
+  pollAlive = false
+})
 
 const progress = computed(() => progressOf(task.value?.kind ?? 'listen_retell'))
 const isListen = computed(() => task.value?.kind === 'listen_retell')
@@ -144,6 +151,7 @@ async function load() {
   showingTarget.value = false
   repeated.value = false
   editingTranscript.value = false
+  analyzing.value = false
   failure.value = ''
   loading.value = true
   try {
@@ -237,6 +245,38 @@ async function saveTranscript() {
   }
 }
 
+async function pollFeedback(turnId: string, kind: string) {
+  analyzing.value = true
+  try {
+    while (pollAlive) {
+      const fb = await api.get<{
+        analyzePending: boolean
+        assessment: unknown
+        assessmentSkipped: boolean
+        repeatTarget: string | null
+        items: FeedbackItem[]
+      }>(`/api/turns/${turnId}/feedback`)
+      if (!fb.analyzePending) {
+        // A retry or a new task may have replaced the card while the analysis was running.
+        if (result.value?.turnId === turnId) {
+          result.value.feedback = fb.items
+          result.value.assessment = fb.assessment
+          result.value.assessmentSkipped = fb.assessmentSkipped
+          result.value.repeatTarget = fb.repeatTarget
+          result.value.analyzePending = false
+          if (kind === 'speak_answer' && fb.repeatTarget) target.value = fb.repeatTarget
+        }
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+    }
+  } catch (err) {
+    failure.value = (err as Error).message
+  } finally {
+    analyzing.value = false
+  }
+}
+
 async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: number }) {
   if (!task.value) return
   // An empty recording has nothing to transcribe; sending it would only reach the providers as a
@@ -261,6 +301,7 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
     // from the next task.
     if (kind === 'speak_answer' && data.repeatTarget) target.value = data.repeatTarget
     result.value = data
+    if (data.analyzePending) void pollFeedback(data.turnId, kind)
   } catch (err) {
     failure.value = (err as Error).message
   } finally {
@@ -299,6 +340,8 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
 
     <p v-if="failure" class="failure">{{ failure }}</p>
     <p v-if="loading" class="loading">加载中…</p>
+    <p v-if="busy && !result" class="progress-note">正在识别…</p>
+    <p v-if="analyzing" class="progress-note">正在评测…</p>
 
     <template v-if="task">
       <!-- The listening turn has nothing to show but what to do with the clip. -->
@@ -383,7 +426,7 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
         <p v-if="result.echo && !sentenceOnly" class="echo">
           这像是在重复我的问题。用一句自己的话回答它，语法不完美也没关系。
         </p>
-        <p v-if="result.analyzePending" class="pending">
+        <p v-if="result.analyzePending && !analyzing" class="pending">
           本次只保存了录音，反馈稍后重算，可以继续下一句。
         </p>
         <p v-if="result.assessmentSkipped" class="assessment-note">
@@ -753,6 +796,12 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
 }
 
 .loading {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: var(--font-small);
+}
+
+.progress-note {
   margin: 0;
   color: var(--c-muted);
   font-size: var(--font-small);

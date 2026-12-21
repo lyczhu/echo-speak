@@ -1,7 +1,16 @@
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Response,
+    UploadFile,
+)
 from pydantic import BaseModel
 
-from app.deps import get_service
+from app.deps import analyze_turn_task, get_service
 from app.services.drill_service import DrillService
 
 router = APIRouter(prefix="/api")
@@ -59,6 +68,7 @@ def hint(session_id: str, service: DrillService = Depends(get_service)) -> dict:
 
 @router.post("/turns")
 def submit_turn(
+    background: BackgroundTasks,
     audio: UploadFile = File(...),
     session_id: str = Form(alias="sessionId"),
     kind: str = Form(...),
@@ -71,7 +81,7 @@ def submit_turn(
     data = audio.file.read()
     ext = (audio.filename or "clip.webm").rsplit(".", 1)[-1].lower()
     try:
-        return service.submit_turn(
+        result = service.submit_turn(
             session_id=session_id,
             kind=kind,
             audio=data,
@@ -81,6 +91,10 @@ def submit_turn(
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    if result["analyzePending"]:
+        # The coach and the assessment finish after the response; the client polls the feedback.
+        background.add_task(analyze_turn_task, result["turnId"])
+    return result
 
 
 @router.get("/turns/{turn_id}/feedback")

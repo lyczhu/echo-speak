@@ -13,6 +13,7 @@ from tests.services.test_drill_service import (
     QuietAssessment,
     QuietLLM,
     build_service,
+    submit_full,
 )
 
 
@@ -118,11 +119,21 @@ def test_a_clean_repeat_tags_the_chunk_with_its_scene(db_session):
         Repo(db_session), MatchingASR(), QuietAssessment(), FakeTTS(), QuietLLM(), hotwords=[]
     )
     session = service.start_session("dev.standup")
-    service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
-    service.submit_turn(
-        session_id=session.id, kind="repeat_after", audio=REAL_WAV, ext="wav", duration_ms=6000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="repeat_after",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=6000,
     )
     assert service.repo.due_chunks()[0].scenario_slug == "dev.standup"
 

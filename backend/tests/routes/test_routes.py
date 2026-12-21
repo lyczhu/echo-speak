@@ -50,7 +50,7 @@ class CaptureService:
 
     def submit_turn(self, **kwargs) -> dict:
         self.kwargs = kwargs
-        return {"ok": True}
+        return {"ok": True, "analyzePending": False, "turnId": "t"}
 
 
 def test_the_reading_flag_reaches_the_service(client):
@@ -71,6 +71,27 @@ def test_the_reading_flag_reaches_the_service(client):
         app.dependency_overrides.clear()
     # The client sends the flag as a form string, so it has to arrive as a real boolean.
     assert service.kwargs["assisted"] is True
+
+
+def test_a_pending_turn_schedules_background_analysis(client, monkeypatch):
+    scheduled: list[str] = []
+    monkeypatch.setattr("app.routes.drill.analyze_turn_task", scheduled.append)
+
+    class PendingService:
+        def submit_turn(self, **kwargs) -> dict:
+            return {"analyzePending": True, "turnId": "t1"}
+
+    app.dependency_overrides[get_service] = lambda: PendingService()
+    try:
+        response = client.post(
+            "/api/turns",
+            files={"audio": ("clip.wav", b"x" * 2048, "audio/wav")},
+            data={"sessionId": "s", "kind": "speak_answer", "durationMs": "300"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 200
+    assert scheduled == ["t1"]
 
 
 class EmptyQueue:

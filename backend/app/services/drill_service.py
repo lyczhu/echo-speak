@@ -218,6 +218,8 @@ class DrillService:
         duration_ms: int,
         assisted: bool = False,
     ) -> dict:
+        """Fast stage: the transcript and the cheap verdicts return now; the coach rewrite and
+        the pronunciation score run in complete_analysis so the learner is not held behind them."""
         session = self.repo.find_session(session_id)
         if session is None:
             raise ValueError(f"unknown session {session_id}")
@@ -255,38 +257,13 @@ class DrillService:
                     raise ValueError(EMPTY_TAKE) from exc
                 raise
 
-        assessment = None
-        assessment_skipped = False
-        pitch = None
         if kind == "repeat_after" or assisted:
-            pcm = to_pcm16k(audio, ext)
             # The assessment would happily score silence; the turn is only worth recording if
-            # something was said into it.
+            # something was said into it. The transcode is cheap, so the rejection stays immediate.
+            pcm = to_pcm16k(audio, ext)
             if peak_of(pcm) < SILENCE_PEAK:
                 raise ValueError(EMPTY_TAKE)
-            with log_provider(
-                self.repo.s,
-                provider=self.assessment.name,
-                model=self.assessment.model,
-                input_units=len(pcm) // 32_000,
-                cost_estimate=assessment_cost(),
-            ):
-                try:
-                    assessment = self.assessment.assess_sentence(pcm, target_text)
-                except ProviderError:
-                    # Pronunciation is one axis; a provider outage must not lose the turn.
-                    assessment_skipped = True
-            if assessment is not None:
-                # Sentence mode returns no reference phone, so a misread is found by score alone;
-                # the word and the phone's position are what the feedback and the key can name.
-                pitch = pick_phoneme(
-                    [
-                        (word.word, word.score, [phone.score for phone in word.phonemes])
-                        for word in assessment.words
-                    ]
-                )
 
-        level = self.repo.ensure_user().speaking_level
         drafts: list[FeedbackDraft] = []
         pending = False
         retell = None
@@ -309,54 +286,13 @@ class DrillService:
                     )
                 ]
         else:
-            # The question is what the answer has to answer; without it the coach rewrites whatever
-            # it is handed, including the question itself when the learner reads it back.
             question = (session.prompt_text or "") if kind == "speak_answer" else ""
-            if assisted or kind == "repeat_after":
-                # A reading take imitates the reference and a retake says a sentence already
-                # given: both are judged on pronunciation alone, never rewritten by the coach.
-                pass
-            elif question and echoes_prompt(asr_result.text, question):
+            if question and not assisted and echoes_prompt(asr_result.text, question):
                 # Reading the question is a failed attempt, not a sentence to rewrite: no coach call,
                 # no feedback item, and no repeat target to work on.
                 echo = True
             else:
-                try:
-                    with log_provider(
-                        self.repo.s,
-                        provider=self.llm.name,
-                        model=self.llm.model,
-                        prompt_version=COACH_PROMPT_VERSION,
-                    ) as record:
-                        drafts = analyze_turn(
-                            asr_result.text,
-                            level,
-                            self.llm,
-                            intent=question,
-                            weaknesses=self.repo.recurring_weaknesses()
-                            if kind == "speak_answer"
-                            else [],
-                        )
-                        self._record_llm_usage(record)
-                except Exception:  # noqa: BLE001
-                    # The audio and transcript are still worth keeping: analysis can be re-run offline.
-                    pending = True
-
-        pronounced = (
-            [
-                FeedbackDraft(
-                    type="pronunciation",
-                    severity="blocking",
-                    span=pitch[0],
-                    sayable_version=target_text or asr_result.text,
-                    reason_zh=f"{pitch[0]} 里有音没读准，放慢再读一遍",
-                    level_tag="i",
-                )
-            ]
-            if pitch
-            else []
-        )
-        chosen = (pronounced + drafts)[:2]
+                pending = True
 
         turn = self.repo.insert_turn(
             session_id=session_id,
@@ -369,36 +305,11 @@ class DrillService:
             transcript=asr_result.text,
             retell_ok=retell,
             target_text=target_text,
-            assessment=assessment.model_dump() if assessment else None,
             analyze_pending=pending,
             assisted=assisted,
         )
-        self._store_feedback(turn.id, chosen, assisted=assisted)
-        if pitch:
-            self.repo.bump_weakness("phoneme", phoneme_key(*pitch))
-        if kind == "repeat_after" and target_text and not retell_ok(asr_result.text, target_text):
-            # The learner had the sentence in front of them and still could not say it back;
-            # that is a missing phrase, not a pronunciation miss.
-            self.repo.bump_weakness("missing_chunk", normalize_text(target_text))
-        # A clean repeat is what earns a chunk; storing it on every turn would fill the library
-        # with sentences the learner never managed to say. The content check matters because the
-        # assessment compares the audio to ref_text even when the learner said something else.
-        if (
-            kind == "repeat_after"
-            and not any(item.severity == "blocking" for item in chosen)
-            and retell_ok(asr_result.text, target_text or "")
-        ):
-            scenario = (
-                self.repo.find_scenario_by_id(session.scenario_id) if session.scenario_id else None
-            )
-            self.repo.upsert_chunk(
-                text_en=target_text or asr_result.text,
-                intent_zh="重说通过",
-                source_turn_id=turn.id,
-                # The slug is what lets the scheduler send the learner back to the scene a
-                # chunk came from once it is due.
-                scenario_slug=scenario.slug if scenario else None,
-            )
+        if drafts:
+            self._store_feedback(turn.id, drafts, assisted=False)
 
         return {
             "turnId": turn.id,
@@ -408,11 +319,10 @@ class DrillService:
             "targetText": target_text,
             "retellOk": retell,
             "echo": echo,
-            # What the repeat turn would ask for, so the client can finish a session that has
-            # nothing left to fix instead of calling for another turn.
-            "repeatTarget": self.repo.repeat_target(session_id),
-            "assessment": assessment.model_dump() if assessment else None,
-            "assessmentSkipped": assessment_skipped,
+            # What the repeat turn would ask for; a pending analysis has not produced it yet.
+            "repeatTarget": None if pending else self.repo.repeat_target(session_id),
+            "assessment": None,
+            "assessmentSkipped": False,
             "analyzePending": pending,
             "feedback": [
                 {
@@ -422,9 +332,126 @@ class DrillService:
                     "advancedVersion": item.advanced_version,
                     "reasonZh": item.reason_zh,
                 }
-                for item in chosen
+                for item in drafts
             ],
         }
+
+    def complete_analysis(self, turn_id: str) -> bool:
+        """Background stage: the coach rewrite or the pronunciation score, plus the evidence and
+        chunks they earn. A failed coach leaves the flag set for the offline rerun."""
+        turn = self.repo.find_turn(turn_id)
+        if turn is None:
+            raise ValueError(f"unknown turn {turn_id}")
+        if not turn.analyze_pending:
+            return False
+        session = self.repo.find_session(turn.session_id)
+        transcript = turn.transcript or ""
+
+        if turn.kind == "speak_answer" and not turn.assisted:
+            question = (session.prompt_text or "") if session else ""
+            try:
+                with log_provider(
+                    self.repo.s,
+                    provider=self.llm.name,
+                    model=self.llm.model,
+                    prompt_version=COACH_PROMPT_VERSION,
+                ) as record:
+                    drafts = analyze_turn(
+                        transcript,
+                        self.repo.ensure_user().speaking_level,
+                        self.llm,
+                        intent=question,
+                        weaknesses=self.repo.recurring_weaknesses(),
+                    )
+                    self._record_llm_usage(record)
+            except Exception:  # noqa: BLE001
+                return False
+            self._store_feedback(turn_id, drafts[:2], assisted=False)
+            self.repo.update_turn(turn_id, analyze_pending=False)
+            return True
+
+        # A retake or a reading take is judged on pronunciation alone, never rewritten.
+        assessment = None
+        pitch = None
+        if turn.audio_path:
+            path = Path(turn.audio_path)
+            if path.exists():
+                pcm = to_pcm16k(path.read_bytes(), path.suffix.lstrip("."))
+                with log_provider(
+                    self.repo.s,
+                    provider=self.assessment.name,
+                    model=self.assessment.model,
+                    input_units=len(pcm) // 32_000,
+                    cost_estimate=assessment_cost(),
+                ):
+                    try:
+                        assessment = self.assessment.assess_sentence(
+                            pcm, turn.target_text or transcript
+                        )
+                    except ProviderError:
+                        # Pronunciation is one axis; a provider outage must not lose the turn.
+                        pass
+                if assessment is not None:
+                    # Sentence mode returns no reference phone, so a misread is found by score alone;
+                    # the word and the phone's position are what the feedback and the key can name.
+                    pitch = pick_phoneme(
+                        [
+                            (word.word, word.score, [phone.score for phone in word.phonemes])
+                            for word in assessment.words
+                        ]
+                    )
+        pronounced = (
+            [
+                FeedbackDraft(
+                    type="pronunciation",
+                    severity="blocking",
+                    span=pitch[0],
+                    sayable_version=turn.target_text or transcript,
+                    reason_zh=f"{pitch[0]} 里有音没读准，放慢再读一遍",
+                    level_tag="i",
+                )
+            ]
+            if pitch
+            else []
+        )
+        self._store_feedback(turn_id, pronounced, assisted=turn.assisted)
+        if pitch:
+            self.repo.bump_weakness("phoneme", phoneme_key(*pitch))
+        if (
+            turn.kind == "repeat_after"
+            and turn.target_text
+            and not retell_ok(transcript, turn.target_text)
+        ):
+            # The learner had the sentence in front of them and still could not say it back;
+            # that is a missing phrase, not a pronunciation miss.
+            self.repo.bump_weakness("missing_chunk", normalize_text(turn.target_text))
+        # A clean repeat is what earns a chunk; storing it on every turn would fill the library
+        # with sentences the learner never managed to say. The content check matters because the
+        # assessment compares the audio to ref_text even when the learner said something else.
+        if (
+            turn.kind == "repeat_after"
+            and not any(item.severity == "blocking" for item in pronounced)
+            and retell_ok(transcript, turn.target_text or "")
+        ):
+            scenario = (
+                self.repo.find_scenario_by_id(session.scenario_id)
+                if session and session.scenario_id
+                else None
+            )
+            self.repo.upsert_chunk(
+                text_en=turn.target_text or transcript,
+                intent_zh="重说通过",
+                source_turn_id=turn_id,
+                # The slug is what lets the scheduler send the learner back to the scene a
+                # chunk came from once it is due.
+                scenario_slug=scenario.slug if scenario else None,
+            )
+        self.repo.update_turn(
+            turn_id,
+            assessment=assessment.model_dump() if assessment else None,
+            analyze_pending=False,
+        )
+        return True
 
     def _record_llm_usage(self, record: dict) -> None:
         usage = getattr(self.llm, "last_usage", None)
@@ -465,40 +492,8 @@ class DrillService:
         )
 
     def reanalyze_turn(self, turn_id: str) -> bool:
-        """Offline rerun of a saved turn whose coach call failed; returns whether it completed."""
-        turn = self.repo.find_turn(turn_id)
-        if turn is None:
-            raise ValueError(f"unknown turn {turn_id}")
-        if not turn.analyze_pending:
-            return False
-        session = self.repo.find_session(turn.session_id)
-        transcript = turn.transcript or ""
-        question = (session.prompt_text or "") if session and turn.kind == "speak_answer" else ""
-        if turn.assisted or (question and echoes_prompt(transcript, question)):
-            self.repo.update_turn(turn_id, analyze_pending=False)
-            return True
-        try:
-            with log_provider(
-                self.repo.s,
-                provider=self.llm.name,
-                model=self.llm.model,
-                prompt_version=COACH_PROMPT_VERSION,
-            ) as record:
-                drafts = analyze_turn(
-                    transcript,
-                    self.repo.ensure_user().speaking_level,
-                    self.llm,
-                    intent=question,
-                    weaknesses=self.repo.recurring_weaknesses()
-                    if turn.kind == "speak_answer"
-                    else [],
-                )
-                self._record_llm_usage(record)
-        except Exception:  # noqa: BLE001
-            return False
-        self._store_feedback(turn_id, drafts[:2], assisted=turn.assisted)
-        self.repo.update_turn(turn_id, analyze_pending=False)
-        return True
+        """Offline rerun of a saved turn whose analysis failed; returns whether it completed."""
+        return self.complete_analysis(turn_id)
 
     def get_feedback(self, turn_id: str) -> dict:
         turn = self.repo.find_turn(turn_id)
@@ -508,7 +503,13 @@ class DrillService:
             "transcript": turn.transcript,
             "transcriptEdited": turn.transcript_edited,
             "assessment": turn.assessment,
+            "assessmentSkipped": (
+                turn.assessment is None
+                and not turn.analyze_pending
+                and (turn.kind == "repeat_after" or turn.assisted)
+            ),
             "analyzePending": turn.analyze_pending,
+            "repeatTarget": self.repo.repeat_target(turn.session_id),
             "items": [
                 {
                     "type": row.type,

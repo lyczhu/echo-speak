@@ -92,6 +92,33 @@ def build_service(db_session) -> DrillService:
     )
 
 
+def submit_full(service, **kwargs):
+    """Submit plus the background stage, refreshed into the shape the route eventually serves."""
+    result = submit_turn_raw(service, **kwargs)
+    if result["analyzePending"]:
+        service.complete_analysis(result["turnId"])
+        feedback = service.get_feedback(result["turnId"])
+        result["feedback"] = [
+            {
+                "type": item["type"],
+                "severity": item["severity"],
+                "sayableVersion": item["sayableVersion"],
+                "advancedVersion": item["advancedVersion"],
+                "reasonZh": item["reasonZh"],
+            }
+            for item in feedback["items"]
+        ]
+        result["repeatTarget"] = feedback["repeatTarget"]
+        result["assessment"] = feedback["assessment"]
+        result["assessmentSkipped"] = feedback["assessmentSkipped"]
+        result["analyzePending"] = feedback["analyzePending"]
+    return result
+
+
+def submit_turn_raw(service, **kwargs):
+    return DrillService.submit_turn(service, **kwargs)
+
+
 def test_fresh_install_drills_at_the_level_settings_reports(db_session):
     """Before onboarding there is no user row yet; once it exists, every endpoint has to agree on it."""
     service = build_service(db_session)
@@ -148,8 +175,13 @@ def test_fragment_feedback_is_never_the_repeat_target(db_session):
         Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), FragmentLLM(), hotwords=[]
     )
     session = service.start_session("dev.standup")
-    result = service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    result = submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     assert result["feedback"][0]["sayableVersion"] == "I did"
     # The learner still sees the item, but a fragment can never become what the repeat turn asks
@@ -162,11 +194,21 @@ def test_fragment_feedback_is_never_the_repeat_target(db_session):
 def test_repeat_after_uses_the_server_side_target(db_session):
     service = build_service(db_session)
     session = service.start_session("dev.standup")
-    service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
-    result = service.submit_turn(
-        session_id=session.id, kind="repeat_after", audio=REAL_WAV, ext="wav", duration_ms=6000
+    result = submit_full(
+        service,
+        session_id=session.id,
+        kind="repeat_after",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=6000,
     )
     assert result["assessment"]["words"][0]["phonemes"][0]["score"] == 12
     assert len(result["feedback"]) <= 2
@@ -194,23 +236,61 @@ def test_a_retake_never_asks_the_coach(db_session):
         Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), llm, hotwords=[]
     )
     session = service.start_session("dev.standup")
-    service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     asked = llm.user
-    result = service.submit_turn(
-        session_id=session.id, kind="repeat_after", audio=REAL_WAV, ext="wav", duration_ms=6000
+    result = submit_full(
+        service,
+        session_id=session.id,
+        kind="repeat_after",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=6000,
     )
     # The retake is judged on pronunciation alone: no second coach call, no wording items.
     assert llm.user == asked
     assert [item["type"] for item in result["feedback"]] == ["pronunciation"]
 
 
+def test_the_fast_stage_returns_before_the_coach(db_session):
+    service = build_service(db_session)
+    session = service.start_session("dev.standup")
+    result = submit_turn_raw(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
+    )
+    assert result["analyzePending"] is True
+    assert result["feedback"] == []
+    assert result["repeatTarget"] is None
+
+    assert service.complete_analysis(result["turnId"]) is True
+    feedback = service.get_feedback(result["turnId"])
+    assert feedback["analyzePending"] is False
+    assert feedback["repeatTarget"] == "I think it is fine."
+    # The background stage runs once; a second call is a no-op.
+    assert service.complete_analysis(result["turnId"]) is False
+
+
 def test_speak_answer_skips_assessment(db_session):
     service = build_service(db_session)
     session = service.start_session("daily.greeting")
-    result = service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    result = submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     assert result["assessment"] is None
 
@@ -284,8 +364,13 @@ def test_the_coach_is_told_which_question_the_answer_belongs_to(db_session):
     session = service.start_session("daily.greeting")
     question = service.next_task(session.id)["promptText"]
 
-    result = service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    result = submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     assert result["echo"] is False
     # Without the question the coach rewrites whatever it is handed, including the question.
@@ -305,8 +390,13 @@ def test_reading_the_question_back_is_rejected_without_asking_the_coach(db_sessi
     echoer = DrillService(
         Repo(db_session), EchoASR(question), FakeAssessment(), FakeTTS(), llm, hotwords=[]
     )
-    result = echoer.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    result = submit_full(
+        echoer,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     assert result["echo"] is True
     assert result["feedback"] == []
@@ -329,15 +419,25 @@ def test_listening_turn_reports_the_sentence_and_the_retell_verdict(db_session):
         FakeLLM(),
         hotwords=[],
     )
-    result = caught.submit_turn(
-        session_id=session.id, kind="listen_retell", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    result = submit_full(
+        caught,
+        session_id=session.id,
+        kind="listen_retell",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     assert result["targetText"] == task["promptText"]
     assert result["retellOk"] is True
 
     # A different sentence misses, but the original still comes back so the learner can compare.
-    missed = service.submit_turn(
-        session_id=session.id, kind="listen_retell", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    missed = submit_full(
+        service,
+        session_id=session.id,
+        kind="listen_retell",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     assert missed["targetText"] == task["promptText"]
     assert missed["retellOk"] is False
@@ -347,8 +447,13 @@ def test_empty_audio_is_rejected_before_any_provider_call(db_session):
     service = build_service(db_session)
     session = service.start_session("daily.greeting")
     with pytest.raises(ValueError, match="没有录到声音"):
-        service.submit_turn(
-            session_id=session.id, kind="speak_answer", audio=b"", ext="wav", duration_ms=300
+        submit_full(
+            service,
+            session_id=session.id,
+            kind="speak_answer",
+            audio=b"",
+            ext="wav",
+            duration_ms=300,
         )
     # Nothing was stored and no turn was counted, so the learner can simply record again.
     assert service.repo.count_turns(session.id) == 0
@@ -370,7 +475,8 @@ def test_silence_asks_for_another_take_instead_of_a_server_error(db_session):
     )
     session = service.start_session("daily.greeting")
     with pytest.raises(ValueError, match="没有录到声音"):
-        service.submit_turn(
+        submit_full(
+            service,
             session_id=session.id,
             kind="listen_retell",
             audio=SILENT_WAV,
@@ -388,7 +494,8 @@ def test_a_provider_failure_on_real_speech_stays_a_provider_failure(db_session):
     # Something was said, so the failure belongs to the provider and must not be blamed on the
     # learner's microphone.
     with pytest.raises(ProviderError):
-        service.submit_turn(
+        submit_full(
+            service,
             session_id=session.id,
             kind="listen_retell",
             audio=REAL_WAV,
@@ -407,15 +514,30 @@ def test_the_repeat_take_ends_the_session(db_session):
     catcher = DrillService(
         Repo(db_session), EchoASR(question), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
     )
-    catcher.submit_turn(
-        session_id=session.id, kind="listen_retell", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    submit_full(
+        catcher,
+        session_id=session.id,
+        kind="listen_retell",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
-    service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     assert service.next_task(session.id)["kind"] == "repeat_after"
-    service.submit_turn(
-        session_id=session.id, kind="repeat_after", audio=REAL_WAV, ext="wav", duration_ms=6000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="repeat_after",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=6000,
     )
     # The retake is the uptake of the answer; once it is done the session has nothing left.
     assert service.next_task(session.id)["kind"] == "settle"
@@ -424,11 +546,17 @@ def test_the_repeat_take_ends_the_session(db_session):
 def test_repeat_turn_refuses_a_silent_take(db_session):
     service = build_service(db_session)
     session = service.start_session("dev.standup")
-    service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     with pytest.raises(ValueError, match="没有录到声音"):
-        service.submit_turn(
+        submit_full(
+            service,
             session_id=session.id,
             kind="repeat_after",
             audio=SILENT_WAV,
@@ -453,11 +581,21 @@ def test_answer_with_nothing_to_fix_ends_the_session(db_session):
         CaptureLLM(),
         hotwords=[],
     )
-    catcher.submit_turn(
-        session_id=session.id, kind="listen_retell", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    submit_full(
+        catcher,
+        session_id=session.id,
+        kind="listen_retell",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
-    result = service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    result = submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     assert result["repeatTarget"] is None
     # A correct answer leaves nothing to say back, and the session has to be finishable.
@@ -481,11 +619,21 @@ def test_answer_with_a_blocking_item_leads_to_the_repeat_turn(db_session):
         FakeLLM(),
         hotwords=[],
     )
-    catcher.submit_turn(
-        session_id=session.id, kind="listen_retell", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    submit_full(
+        catcher,
+        session_id=session.id,
+        kind="listen_retell",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
-    result = service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    result = submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     assert result["repeatTarget"] == result["feedback"][0]["sayableVersion"]
     assert service.next_task(session.id)["kind"] == "repeat_after"
@@ -545,7 +693,8 @@ def test_a_reading_take_is_scored_for_pronunciation_only(db_session):
     service.next_task(session.id)
     service.hint(session.id)
 
-    result = service.submit_turn(
+    result = submit_full(
+        service,
         session_id=session.id,
         kind="speak_answer",
         audio=REAL_WAV,
@@ -566,7 +715,8 @@ def test_a_reading_take_needs_the_reference_first(db_session):
     session = service.start_session("daily.greeting")
     service.next_task(session.id)
     with pytest.raises(ValueError, match="先看提示"):
-        service.submit_turn(
+        submit_full(
+            service,
             session_id=session.id,
             kind="speak_answer",
             audio=FAKE_AUDIO,
@@ -611,8 +761,13 @@ def test_a_session_slows_down_at_most_once(db_session):
 def test_transcript_correction_keeps_the_analysis(db_session):
     service = build_service(db_session)
     session = service.start_session("dev.standup")
-    result = service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    result = submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     before = service.get_feedback(result["turnId"])["items"]
 
@@ -629,8 +784,13 @@ def test_transcript_correction_keeps_the_analysis(db_session):
 def test_transcript_correction_rejects_empty_text(db_session):
     service = build_service(db_session)
     session = service.start_session("dev.standup")
-    result = service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    result = submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     with pytest.raises(ValueError, match="不能为空"):
         service.edit_transcript(result["turnId"], "   ")
@@ -646,8 +806,13 @@ def test_provider_log_carries_token_usage_and_cost(db_session):
         Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), UsageLLM(), hotwords=[]
     )
     session = service.start_session("dev.standup")
-    service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     rows = list(db_session.scalars(select(ProviderLog)).all())
     llm_row = next(row for row in rows if row.provider == "fake-llm")
@@ -667,8 +832,13 @@ def test_llm_failure_still_saves_the_turn(db_session):
         Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), BrokenLLM(), hotwords=[]
     )
     session = service.start_session("dev.standup")
-    result = service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    result = submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     assert result["analyzePending"] is True
     assert result["transcript"] == ASR_TEXT
@@ -684,8 +854,13 @@ def test_a_pending_turn_is_analyzed_offline(db_session):
         Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), BrokenLLM(), hotwords=[]
     )
     session = service.start_session("dev.standup")
-    result = service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    result = submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     assert result["analyzePending"] is True
 
@@ -709,8 +884,13 @@ def test_a_failed_rerun_keeps_the_pending_flag(db_session):
         Repo(db_session), FakeASR(), FakeAssessment(), FakeTTS(), BrokenLLM(), hotwords=[]
     )
     session = service.start_session("dev.standup")
-    result = service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    result = submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
     assert service.reanalyze_turn(result["turnId"]) is False
     assert service.get_feedback(result["turnId"])["analyzePending"] is True
@@ -805,11 +985,21 @@ def test_mismatched_repeat_does_not_store_a_chunk(db_session):
         Repo(db_session), FakeASR(), QuietAssessment(), FakeTTS(), QuietLLM(), hotwords=[]
     )
     session = service.start_session("dev.standup")
-    service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
-    service.submit_turn(
-        session_id=session.id, kind="repeat_after", audio=REAL_WAV, ext="wav", duration_ms=6000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="repeat_after",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=6000,
     )
     assert service.library()["due"] == []
 
@@ -824,11 +1014,21 @@ def test_repeat_that_says_the_target_stores_a_chunk(db_session):
         Repo(db_session), MatchingASR(), QuietAssessment(), FakeTTS(), QuietLLM(), hotwords=[]
     )
     session = service.start_session("dev.standup")
-    service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
-    service.submit_turn(
-        session_id=session.id, kind="repeat_after", audio=REAL_WAV, ext="wav", duration_ms=6000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="repeat_after",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=6000,
     )
     assert service.library()["due"][0]["textEn"] == "I think it is fine."
 
@@ -843,11 +1043,21 @@ def test_the_session_summary_reviews_turns_feedback_and_chunks(db_session):
         Repo(db_session), MatchingASR(), QuietAssessment(), FakeTTS(), QuietLLM(), hotwords=[]
     )
     session = service.start_session("dev.standup")
-    service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=6000,
     )
-    service.submit_turn(
-        session_id=session.id, kind="repeat_after", audio=REAL_WAV, ext="wav", duration_ms=6000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="repeat_after",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=6000,
     )
 
     summary = service.session_summary(session.id)
@@ -1040,7 +1250,8 @@ def test_an_assessment_outage_saves_the_turn_without_pronunciation(db_session):
     service.next_task(session.id)
     service.hint(session.id)
 
-    result = service.submit_turn(
+    result = submit_full(
+        service,
         session_id=session.id,
         kind="speak_answer",
         audio=REAL_WAV,
@@ -1079,8 +1290,13 @@ def test_a_failed_retell_records_a_fluency_weakness(db_session):
     session = service.start_session("daily.greeting")
     service.next_task(session.id)
 
-    service.submit_turn(
-        session_id=session.id, kind="listen_retell", audio=FAKE_AUDIO, ext="wav", duration_ms=4000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="listen_retell",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=4000,
     )
     assert [(row.kind, row.key, row.evidence_count) for row in service.repo.list_weakness()] == [
         ("fluency", "retell_miss", 1)
@@ -1093,11 +1309,21 @@ def test_a_missed_repeat_records_the_missing_chunk(db_session):
         Repo(db_session), WrongASR(), QuietAssessment(), FakeTTS(), QuietLLM(), hotwords=[]
     )
     session = service.start_session("dev.standup")
-    service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=4000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=4000,
     )
-    service.submit_turn(
-        session_id=session.id, kind="repeat_after", audio=REAL_WAV, ext="wav", duration_ms=4000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="repeat_after",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=4000,
     )
 
     assert [(row.kind, row.key, row.evidence_count) for row in service.repo.list_weakness()] == [
@@ -1153,8 +1379,13 @@ def test_a_recurring_missing_chunk_is_forced_into_the_feedback(db_session):
         service.repo.bump_weakness("missing_chunk", "i think it is fine")
     session = service.start_session("dev.standup")
 
-    result = service.submit_turn(
-        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=4000
+    result = submit_full(
+        service,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=4000,
     )
     assert [
         (item["type"], item["severity"], item["sayableVersion"]) for item in result["feedback"]
@@ -1189,8 +1420,13 @@ def test_a_failed_retell_does_not_move_the_level(db_session):
     session = service.start_session("daily.greeting")
     service.next_task(session.id)
 
-    service.submit_turn(
-        session_id=session.id, kind="listen_retell", audio=FAKE_AUDIO, ext="wav", duration_ms=4000
+    submit_full(
+        service,
+        session_id=session.id,
+        kind="listen_retell",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=4000,
     )
     # A single miss is evidence for the finish settlement, not an immediate drop.
     assert service.repo.ensure_user().listening_level == 3
