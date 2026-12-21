@@ -1,6 +1,7 @@
 import asyncio
 import concurrent.futures
 import hashlib
+from pathlib import Path
 
 import edge_tts
 
@@ -28,9 +29,12 @@ def _run(coro):
 class OnlineTTS:
     name = "tts"
 
-    def speak(self, text: str, *, rate: float = 1.0) -> tuple[bytes, str]:
+    def cache_path(self, text: str, rate: float) -> Path:
         key = hashlib.sha1(f"{text}|{settings.tts_voice}|{rate}".encode()).hexdigest()
-        cache = settings.data_dir / "tts" / f"{key}.mp3"
+        return settings.data_dir / "tts" / f"{key}.mp3"
+
+    def speak(self, text: str, *, rate: float = 1.0) -> tuple[bytes, str]:
+        cache = self.cache_path(text, rate)
         cache.parent.mkdir(parents=True, exist_ok=True)
         if cache.exists():
             return cache.read_bytes(), "audio/mpeg"
