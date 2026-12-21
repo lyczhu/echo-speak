@@ -15,6 +15,7 @@ SCENARIOS: list[dict] = [
     {
         "slug": "daily.greeting",
         "domain": "daily",
+        "title_en": "Greetings & Introductions",
         "role_prompt": "A friendly neighbour meeting you in the hallway.",
         "goal": "打招呼与自我介绍",
         "chunk_seeds": [
@@ -133,6 +134,7 @@ SCENARIOS: list[dict] = [
     {
         "slug": "daily.smalltalk",
         "domain": "daily",
+        "title_en": "Small Talk",
         "role_prompt": "A colleague chatting by the coffee machine.",
         "goal": "天气/周末/近况闲聊",
         "chunk_seeds": [
@@ -232,6 +234,7 @@ SCENARIOS: list[dict] = [
     {
         "slug": "daily.plans",
         "domain": "daily",
+        "title_en": "Making Plans",
         "role_prompt": "A friend who wants to make weekend plans with you.",
         "goal": "说自己的安排与邀约",
         "chunk_seeds": [
@@ -349,6 +352,7 @@ SCENARIOS: list[dict] = [
     {
         "slug": "daily.opinion",
         "domain": "daily",
+        "title_en": "Likes & Dislikes",
         "role_prompt": "A friend asking what you thought of a film.",
         "goal": "表达喜欢/不喜欢及理由",
         "chunk_seeds": [
@@ -451,6 +455,7 @@ SCENARIOS: list[dict] = [
     {
         "slug": "daily.problem",
         "domain": "daily",
+        "title_en": "Asking for Help",
         "role_prompt": "A friend you can ask for help with a small problem.",
         "goal": "描述一个麻烦并求助",
         "chunk_seeds": [
@@ -553,6 +558,7 @@ SCENARIOS: list[dict] = [
     {
         "slug": "client.confirm_requirements",
         "domain": "client",
+        "title_en": "Confirming Requirements",
         "role_prompt": "A client who has just described a feature request.",
         "goal": "复述并确认需求，澄清歧义与边界",
         "chunk_seeds": [
@@ -695,6 +701,7 @@ SCENARIOS: list[dict] = [
     {
         "slug": "client.report_delivery",
         "domain": "client",
+        "title_en": "Delivering Work",
         "role_prompt": "A client receiving a finished deliverable.",
         "goal": "说明交付内容、使用方式与注意事项",
         "chunk_seeds": [
@@ -790,6 +797,7 @@ SCENARIOS: list[dict] = [
     {
         "slug": "client.raise_blocker",
         "domain": "client",
+        "title_en": "Raising Blockers",
         "role_prompt": "A client waiting for progress on a blocked task.",
         "goal": "说明当前阻塞与需要客户配合的事项",
         "chunk_seeds": [
@@ -886,6 +894,7 @@ SCENARIOS: list[dict] = [
     {
         "slug": "dev.standup",
         "domain": "dev",
+        "title_en": "Daily Standup",
         "role_prompt": "A teammate at the morning standup.",
         "goal": "昨天做了什么、今天做什么、有无阻塞",
         "chunk_seeds": [
@@ -966,6 +975,7 @@ SCENARIOS: list[dict] = [
     {
         "slug": "dev.clarify",
         "domain": "dev",
+        "title_en": "Asking for Clarification",
         "role_prompt": "A teammate explaining something too fast.",
         "goal": "没听懂时请求澄清或确认",
         "chunk_seeds": [
@@ -1099,6 +1109,7 @@ SCENARIOS: list[dict] = [
     {
         "slug": "dev.explain_bug",
         "domain": "dev",
+        "title_en": "Explaining a Bug",
         "role_prompt": "A teammate who has never seen this bug.",
         "goal": "用简单句说清一个问题的现象",
         "chunk_seeds": [
@@ -1205,6 +1216,7 @@ SCENARIOS: list[dict] = [
     {
         "slug": "dev.disagree",
         "domain": "dev",
+        "title_en": "Polite Disagreement",
         "role_prompt": "A teammate proposing an approach you doubt.",
         "goal": "委婉提出不同意见",
         "chunk_seeds": [
@@ -1365,6 +1377,7 @@ SCENARIOS: list[dict] = [
     {
         "slug": "dev.meeting_sync",
         "domain": "dev",
+        "title_en": "Meeting Updates",
         "role_prompt": "A meeting where you are asked for a short update.",
         "goal": "会上简要汇报进展",
         "chunk_seeds": [
@@ -1447,6 +1460,7 @@ SCENARIOS: list[dict] = [
     {
         "slug": "job.self_intro",
         "domain": "job",
+        "title_en": "Self-Introduction",
         "role_prompt": "An interviewer who opens with 'tell me about yourself'.",
         "goal": "30 秒说清背景与当前角色",
         "chunk_seeds": [
@@ -1555,6 +1569,7 @@ SCENARIOS: list[dict] = [
     {
         "slug": "job.explain_experience",
         "domain": "job",
+        "title_en": "Project Experience",
         "role_prompt": "An interviewer digging into one project on your resume.",
         "goal": "讲清背景、你的角色、结果",
         "chunk_seeds": [
@@ -1654,6 +1669,7 @@ SCENARIOS: list[dict] = [
     {
         "slug": "job.ask_questions",
         "domain": "job",
+        "title_en": "Asking Questions",
         "role_prompt": "An interviewer asking whether you have questions for them.",
         "goal": "提出 1-2 个有信息量的问题",
         "chunk_seeds": [
@@ -1780,6 +1796,7 @@ def seed_scenarios(session: Session) -> None:
             session.add(Scenario(id=f"scenario:{row['slug']}", **row))
             continue
         current.domain = row["domain"]
+        current.title_en = row.get("title_en")
         current.role_prompt = row["role_prompt"]
         current.goal = row["goal"]
         current.chunk_seeds = row["chunk_seeds"]

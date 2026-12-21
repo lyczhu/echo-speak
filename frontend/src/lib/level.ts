@@ -14,12 +14,32 @@ const REASON: Record<string, string> = {
   'in-session': '会话内两次听不懂，自动降听力档',
   retell_miss: '连续两场复述没通过，自动降听力档',
   self_select: '首次自选',
-  'skipped, default D1': '跳过，默认从 D1 开始',
+  'skipped, default D1': '跳过，默认从 LV1 开始',
+}
+
+export function levelLabel(n: number): string {
+  return `LV${n}`
+}
+
+// Two-line self-report per level: where the learner stands and what the level aims at.
+export const LEVEL_DESCRIPTIONS: Record<number, { ability: string; goal: string }> = {
+  1: {
+    ability: '能听懂慢速短句，开口以单词和短句为主，词汇限于常用词',
+    goal: '敢开口，完成日常最简单的对话',
+  },
+  2: {
+    ability: '能听懂中速完整句，能成句回答，语法与搭配偶有出错',
+    goal: '把话说完整、说准确，减少卡顿',
+  },
+  3: {
+    ability: '能听懂常速复合句，表达基本流畅，措辞还不够地道',
+    goal: '表达更自然，能应付工作与复杂话题',
+  },
 }
 
 export function movedLabel(event: LevelEvent): string {
   const dimension = event.dimension === 'speaking' ? '表达' : '听力'
-  return `${dimension} D${event.fromLevel} → D${event.toLevel}`
+  return `${dimension} ${levelLabel(event.fromLevel)} → ${levelLabel(event.toLevel)}`
 }
 
 export function reasonLabel(event: LevelEvent): string {

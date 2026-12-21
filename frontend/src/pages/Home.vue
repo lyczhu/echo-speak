@@ -3,15 +3,20 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { api } from '../lib/api'
+import { levelLabel } from '../lib/level'
 
 const router = useRouter()
 const starting = ref(false)
 const failure = ref('')
 const level = ref<number>()
 const spokenTodayMs = ref(0)
-const activeDays = ref(0)
+// One day metric on Home: the consecutive speaking streak, not a second rolling window.
+const streakDays = ref(0)
+const todayDone = ref(false)
 // Due chunks are their own mode: the count decides whether an entry appears at all.
 const due = ref(0)
+// The server already knows what a slug-less start would open; say it before the tap.
+const next = ref<{ titleZh: string; reasonZh: string; poolFallback: boolean } | null>(null)
 const DAILY_GOAL_SECONDS = 60
 const seconds = computed(() => Math.round(spokenTodayMs.value / 1000))
 // The bar is a pace marker, not a score: cap it so an exceeded goal still reads as full.
@@ -26,19 +31,23 @@ onMounted(async () => {
       onboarded: boolean
       level: number
       spokenTodayMs: number
-      activeDaysLastWeek: number
+      todayDone: boolean
+      streakDays: number
       dueChunks: number
+      nextScenario: { titleZh: string; reasonZh: string; poolFallback: boolean } | null
     }>('/api/settings')
     .catch(() => null)
   if (me && !me.onboarded) router.replace('/onboard')
   level.value = me?.level
   spokenTodayMs.value = me?.spokenTodayMs ?? 0
-  activeDays.value = me?.activeDaysLastWeek ?? 0
+  todayDone.value = me?.todayDone ?? false
+  streakDays.value = me?.streakDays ?? 0
   due.value = me?.dueChunks ?? 0
+  next.value = me?.nextScenario ?? null
 })
 
-// One tap, one scene. The server picks the scene left alone the longest, so starting again after
-// finishing is how a second scene is practiced.
+// One tap, one scene. The server ranks the user's pool (due chunks, weakness, longest rest),
+// so starting again after finishing is how a second scene is practiced.
 async function start() {
   starting.value = true
   failure.value = ''
@@ -58,9 +67,9 @@ async function start() {
     <header class="head">
       <div class="top">
         <h1>今天</h1>
-        <span v-if="level" class="level">D{{ level }}</span>
+        <span v-if="level" class="level">{{ levelLabel(level) }}</span>
       </div>
-      <p class="muted">近 7 天开口 {{ activeDays }} 天</p>
+      <p class="muted">今日 {{ todayDone ? 1 : 0 }}/1 · 连续 {{ streakDays }} 天</p>
     </header>
 
     <div class="stage">
@@ -111,7 +120,10 @@ async function start() {
       </RouterLink>
       <button class="primary" type="button" :disabled="starting" @click="start">
         <strong>{{ starting ? '正在准备…' : '开始练习' }}</strong>
-        <small>一个场景 · 听 → 答 → 改后说</small>
+        <small v-if="next">
+          {{ next.titleZh }} · {{ next.reasonZh }}{{ next.poolFallback ? ' · 全部场景' : '' }}
+        </small>
+        <small v-else>一个场景 · 听 → 答 → 改后说</small>
       </button>
       <p v-if="failure" class="failure">{{ failure }}</p>
     </div>

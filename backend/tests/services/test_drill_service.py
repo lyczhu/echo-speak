@@ -697,6 +697,33 @@ def test_repeat_that_says_the_target_stores_a_chunk(db_session):
     assert service.library()["due"][0]["textEn"] == "I think it is fine."
 
 
+def test_the_session_summary_reviews_turns_feedback_and_chunks(db_session):
+    class MatchingASR(FakeASR):
+        def transcribe(self, audio, *, ext, hotwords=None):
+            return ASRResult(text="I think it is fine.")
+
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), MatchingASR(), QuietAssessment(), FakeTTS(), QuietLLM(), hotwords=[]
+    )
+    session = service.start_session("dev.standup")
+    service.submit_turn(
+        session_id=session.id, kind="speak_answer", audio=FAKE_AUDIO, ext="wav", duration_ms=6000
+    )
+    service.submit_turn(
+        session_id=session.id, kind="repeat_after", audio=REAL_WAV, ext="wav", duration_ms=6000
+    )
+
+    summary = service.session_summary(session.id)
+    assert summary["scenario"]["slug"] == "dev.standup"
+    assert summary["scenario"]["titleEn"] == "Daily Standup"
+    assert [turn["kind"] for turn in summary["turns"]] == ["speak_answer", "repeat_after"]
+    answer = summary["turns"][0]
+    assert answer["feedback"][0]["sayableVersion"] == "I think it is fine."
+    assert answer["audioUrl"].startswith("/api/audio/")
+    assert summary["chunks"] == [{"textEn": "I think it is fine.", "intentZh": "重说通过"}]
+
+
 def feedback_row(turn_id: str, type_: str, severity: str) -> dict:
     return {
         "turn_id": turn_id,
@@ -817,6 +844,18 @@ def test_settings_history_carries_the_dimension(db_session):
     view = service.settings_view()
     assert view["history"][0]["dimension"] == "speaking"
     assert view["speakingLevel"] == service.repo.ensure_user().speaking_level
+
+
+def test_home_progress_reports_the_daily_goal_and_streak(db_session):
+    service = build_service(db_session)
+    session = service.start_session("daily.greeting")
+    service.repo.insert_turn(session_id=session.id, index=0, kind="listen_retell", audio_ms=59_000)
+    view = service.settings_view()
+    assert view["todayDone"] is False
+    assert view["streakDays"] == 1
+
+    service.repo.insert_turn(session_id=session.id, index=1, kind="speak_answer", audio_ms=1_000)
+    assert service.settings_view()["todayDone"] is True
 
 
 def test_expression_stats_skip_sessions_without_an_answer(db_session):

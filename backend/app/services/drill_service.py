@@ -1,3 +1,4 @@
+from pathlib import Path
 from urllib.parse import quote
 
 from app.adapters.errors import ProviderError
@@ -33,6 +34,9 @@ from app.lib.audio import (
 )
 from app.lib.log import log_provider
 
+# The daily speaking goal Home measures against; the same 60 s the acceptance uses.
+DAILY_GOAL_MS = 60_000
+
 
 class DrillService:
     def __init__(
@@ -53,12 +57,12 @@ class DrillService:
 
     # --- session ---
     def start_session(self, scenario_slug: str | None = None) -> DrillSession:
-        """A start without a slug continues the rotation: the scene left alone the longest is next."""
-        scenario = (
-            self.repo.find_scenario_by_slug(scenario_slug)
-            if scenario_slug
-            else self.repo.next_scenario()
-        )
+        """A start without a slug continues the rotation inside the user's scene pool."""
+        if scenario_slug:
+            scenario = self.repo.find_scenario_by_slug(scenario_slug)
+        else:
+            picked = self._pick_scenario()
+            scenario = picked[0] if picked else None
         if scenario is None:
             raise ValueError(
                 f"unknown scenario {scenario_slug}" if scenario_slug else "没有可练的场景"
@@ -67,6 +71,48 @@ class DrillService:
         # The listening turn uses the level the learner picked; the answer turn is graded against
         # speaking_level inside submit_turn, which is one step lower by default.
         return self.repo.insert_session(scenario_id=scenario.id, difficulty=user.listening_level)
+
+    def _scenario_pool(self) -> list[str]:
+        profile = self.repo.ensure_user().profile or {}
+        return [slug for slug in profile.get("scenarioPool") or [] if isinstance(slug, str)]
+
+    def _pick_scenario(self) -> tuple | None:
+        """An empty or stale pool falls back to every scene instead of stranding the learner."""
+        pool = self._scenario_pool()
+        picked = self.repo.pick_scenario(pool or None)
+        if picked is not None:
+            return (*picked, not pool)
+        if pool:
+            picked = self.repo.pick_scenario(None)
+            if picked is not None:
+                return (*picked, True)
+        return None
+
+    def next_scenario_preview(self) -> dict | None:
+        """What a slug-less start would open, and why, so Home can say it before the tap."""
+        picked = self._pick_scenario()
+        if picked is None:
+            return None
+        scenario, evidence, fallback = picked
+        return {
+            "slug": scenario.slug,
+            "titleZh": scenario.goal,
+            "titleEn": scenario.title_en or "",
+            "reasonZh": self._pick_reason(evidence),
+            "poolFallback": fallback,
+        }
+
+    @staticmethod
+    def _pick_reason(evidence: dict) -> str:
+        if evidence["due"]:
+            return "有到期语块，先巩固"
+        if evidence["weakness"]:
+            return f"上次 {evidence['weakness']} 处薄弱，先补"
+        last = evidence["lastStartedAt"]
+        if last is None:
+            return "还没练过"
+        days = (naive_utcnow() - last).days
+        return f"{days} 天没练过" if days >= 1 else "今天练过，轮到其他场景"
 
     def next_task(self, session_id: str) -> dict:
         session = self.repo.find_session(session_id)
@@ -363,10 +409,16 @@ class DrillService:
             and not any(item.severity == "blocking" for item in chosen)
             and retell_ok(asr_result.text, target_text or "")
         ):
+            scenario = (
+                self.repo.find_scenario_by_id(session.scenario_id) if session.scenario_id else None
+            )
             self.repo.upsert_chunk(
                 text_en=target_text or asr_result.text,
                 intent_zh="重说通过",
                 source_turn_id=turn.id,
+                # The slug is what lets the scheduler send the learner back to the scene a
+                # chunk came from once it is due.
+                scenario_slug=scenario.slug if scenario else None,
             )
 
         return {
@@ -413,6 +465,53 @@ class DrillService:
                     "showInRepeat": row.show_in_repeat,
                 }
                 for row in self.repo.feedback_of_turn(turn_id)
+            ],
+        }
+
+    def session_summary(self, session_id: str) -> dict:
+        """Everything the result page reviews: each turn with its feedback and recording, plus
+        the chunks this session earned."""
+        session = self.repo.find_session(session_id)
+        if session is None:
+            raise ValueError(f"unknown session {session_id}")
+        scenario = (
+            self.repo.find_scenario_by_id(session.scenario_id) if session.scenario_id else None
+        )
+        turns = [
+            {
+                "index": turn.index,
+                "kind": turn.kind,
+                "transcript": turn.transcript or "",
+                "targetText": turn.target_text,
+                "retellOk": turn.retell_ok,
+                "audioUrl": f"/api/audio/{Path(turn.audio_path).name}" if turn.audio_path else "",
+                "feedback": [
+                    {
+                        "type": row.type,
+                        "severity": row.severity,
+                        "span": row.span,
+                        "sayableVersion": row.sayable_version,
+                        "advancedVersion": row.advanced_version,
+                        "reasonZh": row.reason_zh,
+                    }
+                    for row in self.repo.feedback_of_turn(turn.id)
+                ],
+            }
+            for turn in self.repo.turns_of(session_id)
+        ]
+        return {
+            "sessionId": session_id,
+            "scenario": {
+                "slug": scenario.slug,
+                "titleZh": scenario.goal,
+                "titleEn": scenario.title_en or "",
+            }
+            if scenario
+            else None,
+            "turns": turns,
+            "chunks": [
+                {"textEn": row.text_en, "intentZh": row.intent_zh}
+                for row in self.repo.chunks_of_session(session_id)
             ],
         }
 
@@ -499,11 +598,14 @@ class DrillService:
     # --- level ---
     def settings_view(self) -> dict:
         user = self.repo.ensure_user()
+        spoken_today = self.repo.spoken_ms_today()
         return {
             "level": user.listening_level,
             "speakingLevel": user.speaking_level,
             "onboarded": user.onboarded_at is not None,
-            "spokenTodayMs": self.repo.spoken_ms_today(),
+            "spokenTodayMs": spoken_today,
+            "todayDone": spoken_today >= DAILY_GOAL_MS,
+            "streakDays": self.repo.speaking_streak(),
             # The home screen decides whether to offer review, so the count travels with the
             # settings it already fetches.
             "dueChunks": len(self.repo.due_chunks()),
@@ -517,7 +619,24 @@ class DrillService:
                 }
                 for row in self.repo.level_history()
             ],
+            "scenarioPool": self._scenario_pool(),
+            "scenarios": [
+                {
+                    "slug": row.slug,
+                    "domain": row.domain,
+                    "titleZh": row.goal,
+                    "titleEn": row.title_en or "",
+                }
+                for row in self.repo.list_scenarios()
+            ],
+            "nextScenario": self.next_scenario_preview(),
         }
+
+    def update_scenario_pool(self, slugs: list[str]) -> dict:
+        known = {row.slug for row in self.repo.list_scenarios()}
+        pool = [slug for slug in dict.fromkeys(slugs) if slug in known]
+        self.repo.update_scenario_pool(pool)
+        return {"scenarioPool": pool}
 
     def adjust_level(self, manual: str, dimension: str = "listening") -> dict:
         # "Too hard / too easy" moves the axis it names; expression stays at or below listening.
@@ -562,9 +681,14 @@ class DrillService:
             )
         return {"level": level, "speakingLevel": min(speaking, level)}
 
-    def complete_onboard(self, level: int, skipped: bool = False) -> dict:
+    def complete_onboard(
+        self, level: int, skipped: bool = False, pool: list[str] | None = None
+    ) -> dict:
         previous = self.repo.ensure_user().listening_level
-        self.repo.mark_onboarded(level)
+        if pool is not None:
+            known = {row.slug for row in self.repo.list_scenarios()}
+            pool = [slug for slug in dict.fromkeys(pool) if slug in known]
+        self.repo.mark_onboarded(level, pool=pool)
         # `source` records who decided, `reason` records why. A skip has to be distinguishable
         # from a real pick, otherwise the history cannot tell "chose D1" from "took the default".
         self.repo.insert_level_event(

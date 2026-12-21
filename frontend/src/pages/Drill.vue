@@ -4,7 +4,9 @@ import { useRoute, useRouter } from 'vue-router'
 
 import AudioButton from '../components/AudioButton.vue'
 import RecordButton from '../components/RecordButton.vue'
+import SessionReview from '../components/SessionReview.vue'
 import { api } from '../lib/api'
+import { levelLabel } from '../lib/level'
 import { STEPS, progressOf } from '../lib/steps'
 import { retellVerdict } from '../lib/turn'
 
@@ -255,7 +257,7 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
           :class="{ done: index < progress.index, current: index === progress.index }"
         />
       </ol>
-      <span class="level">D{{ task?.difficulty ?? '-' }}</span>
+      <span class="level">{{ task ? levelLabel(task.difficulty) : '-' }}</span>
       <button
         v-if="isListen && !result && !task?.audioUnavailable"
         class="quiet"
@@ -361,6 +363,9 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
           再说一遍
         </button>
       </template>
+
+      <!-- The settle step is the result page: timeline, folded error cards and what was earned. -->
+      <SessionReview v-if="isSettle" :session-id="sessionId" />
     </template>
 
     <div v-if="task" class="actions">

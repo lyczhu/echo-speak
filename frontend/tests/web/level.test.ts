@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { movedLabel, reasonLabel, type LevelEvent } from '../../src/lib/level'
+import { levelLabel, movedLabel, reasonLabel, type LevelEvent } from '../../src/lib/level'
 
 function event(overrides: Partial<LevelEvent> = {}): LevelEvent {
   return {
@@ -14,9 +14,17 @@ function event(overrides: Partial<LevelEvent> = {}): LevelEvent {
 
 test('the movement label names the axis', () => {
   expect(movedLabel(event({ dimension: 'speaking', fromLevel: 2, toLevel: 1 }))).toBe(
-    '表达 D2 → D1',
+    '表达 LV2 → LV1',
   )
-  expect(movedLabel(event())).toBe('听力 D1 → D2')
+  expect(movedLabel(event())).toBe('听力 LV1 → LV2')
+})
+
+test('levels display with the LV prefix everywhere', () => {
+  expect(levelLabel(1)).toBe('LV1')
+  expect(levelLabel(3)).toBe('LV3')
+  expect(reasonLabel(event({ reason: 'skipped, default D1', fromLevel: 2, toLevel: 1 }))).toBe(
+    '跳过，默认从 LV1 开始',
+  )
 })
 
 test('the same reason reads differently on each axis', () => {

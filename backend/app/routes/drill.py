@@ -20,6 +20,11 @@ class ManualIn(BaseModel):
 class LevelIn(BaseModel):
     level: int
     skipped: bool = False
+    pool: list[str] | None = None
+
+
+class PoolIn(BaseModel):
+    scenarioPool: list[str]
 
 
 @router.post("/sessions")
@@ -79,6 +84,14 @@ def feedback(turn_id: str, service: DrillService = Depends(get_service)) -> dict
         raise HTTPException(404, str(exc)) from exc
 
 
+@router.get("/sessions/{session_id}/summary")
+def summary(session_id: str, service: DrillService = Depends(get_service)) -> dict:
+    try:
+        return service.session_summary(session_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
 @router.patch("/sessions/{session_id}")
 def finish(session_id: str, service: DrillService = Depends(get_service)) -> dict:
     return service.finish_session(session_id)
@@ -109,6 +122,11 @@ def adjust(body: ManualIn, service: DrillService = Depends(get_service)) -> dict
     return service.adjust_level(body.manual, dimension=body.dimension)
 
 
+@router.patch("/settings/pool")
+def update_pool(body: PoolIn, service: DrillService = Depends(get_service)) -> dict:
+    return service.update_scenario_pool(body.scenarioPool)
+
+
 @router.get("/tts")
 def tts_audio(
     text: str, rate: float = 1.0, service: DrillService = Depends(get_service)
@@ -119,4 +137,4 @@ def tts_audio(
 
 @router.post("/onboard")
 def onboard(body: LevelIn, service: DrillService = Depends(get_service)) -> dict:
-    return service.complete_onboard(body.level, skipped=body.skipped)
+    return service.complete_onboard(body.level, skipped=body.skipped, pool=body.pool)

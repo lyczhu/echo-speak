@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 
-from sqlalchemy import case, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -20,6 +20,10 @@ from app.domain.sm2 import Sm2State, review
 from app.domain.weakness import WeaknessHint, WeaknessKind
 from app.lib.time import local_day_start_utc, to_local
 
+# Ties follow the product's own order: daily life first, then work scenes, instead of whatever
+# the alphabet happens to give.
+DOMAIN_ORDER = {"daily": 0, "dev": 1, "client": 2, "job": 3}
+
 
 class Repo:
     def __init__(self, session: Session) -> None:
@@ -32,31 +36,80 @@ class Repo:
     def find_scenario_by_id(self, scenario_id: str) -> Scenario | None:
         return self.s.get(Scenario, scenario_id)
 
-    def next_scenario(self) -> Scenario | None:
-        """The scene left alone the longest goes next, so tapping start again continues somewhere
-        new; once every scene has had a turn the oldest one comes back."""
-        last = (
-            select(
-                DrillSession.scenario_id,
-                func.max(DrillSession.started_at).label("last"),
+    def list_scenarios(self) -> list[Scenario]:
+        return sorted(
+            self.s.scalars(select(Scenario)).all(),
+            key=lambda row: (DOMAIN_ORDER.get(row.domain, 9), row.slug),
+        )
+
+    def pick_scenario(self, pool: list[str] | None = None) -> tuple[Scenario, dict] | None:
+        """Rank the pool: scenes with due chunks first, then scenes whose last session left
+        weakness evidence, then the scene left alone the longest."""
+        scenarios = self.list_scenarios()
+        if pool:
+            wanted = set(pool)
+            scenarios = [row for row in scenarios if row.slug in wanted]
+        if not scenarios:
+            return None
+        due = self.due_scenario_slugs()
+        best: tuple[Scenario, dict] | None = None
+        best_key: tuple | None = None
+        for scenario in scenarios:
+            last = self.latest_session(scenario.id)
+            weakness = self.session_weakness_count(last.id) if last else 0
+            rank = 0 if scenario.slug in due else 1 if weakness else 2
+            key = (
+                rank,
+                last.started_at if last else datetime.min,
+                DOMAIN_ORDER.get(scenario.domain, 9),
+                scenario.slug,
             )
-            .where(DrillSession.scenario_id.is_not(None))
-            .group_by(DrillSession.scenario_id)
-            .subquery()
+            if best_key is None or key < best_key:
+                best_key = key
+                best = (
+                    scenario,
+                    {
+                        "due": scenario.slug in due,
+                        "weakness": weakness,
+                        "lastStartedAt": last.started_at if last else None,
+                    },
+                )
+        return best
+
+    def latest_session(self, scenario_id: str) -> DrillSession | None:
+        return self.s.scalars(
+            select(DrillSession)
+            .where(DrillSession.scenario_id == scenario_id)
+            .order_by(DrillSession.started_at.desc())
+        ).first()
+
+    def due_scenario_slugs(self, now: datetime | None = None) -> set[str]:
+        now = now or naive_utcnow()
+        rows = self.s.scalars(
+            select(Chunk.scenario_slug)
+            .where(Chunk.due_at <= now, Chunk.scenario_slug.is_not(None))
+            .distinct()
+        ).all()
+        return set(rows)
+
+    def session_weakness_count(self, session_id: str) -> int:
+        """Blocking feedback plus missed retells: the evidence that this scene still needs work."""
+        blocking = (
+            select(func.count())
+            .select_from(FeedbackItem)
+            .join(Turn, Turn.id == FeedbackItem.turn_id)
+            .where(Turn.session_id == session_id, FeedbackItem.severity == "blocking")
         )
-        # Ties (a fresh install leaves every scene unpracticed) follow the product's own order:
-        # daily life first, then work scenes, instead of whatever the alphabet happens to give.
-        domain_rank = case(
-            {"daily": 0, "dev": 1, "client": 2, "job": 3},
-            value=Scenario.domain,
-            else_=9,
+        misses = (
+            select(func.count())
+            .select_from(Turn)
+            .where(
+                Turn.session_id == session_id,
+                Turn.kind == "listen_retell",
+                Turn.retell_ok.is_(False),
+            )
         )
-        statement = (
-            select(Scenario)
-            .outerjoin(last, last.c.scenario_id == Scenario.id)
-            .order_by(last.c.last.asc().nulls_first(), domain_rank, Scenario.slug)
-        )
-        return self.s.scalars(statement).first()
+        return int(self.s.scalar(blocking) or 0) + int(self.s.scalar(misses) or 0)
 
     # session
     def insert_session(
@@ -129,6 +182,20 @@ class Repo:
         ).all()
         return len({to_local(stamp).date() for stamp in stamps})
 
+    def speaking_streak(self) -> int:
+        """Consecutive local days with recorded speaking, ending today or yesterday: a day
+        not yet practised does not break the run until it is over."""
+        stamps = self.s.scalars(select(Turn.created_at).where(Turn.audio_ms > 0)).all()
+        days = {to_local(stamp).date() for stamp in stamps}
+        cursor = to_local(naive_utcnow()).date()
+        if cursor not in days:
+            cursor -= timedelta(days=1)
+        streak = 0
+        while cursor in days:
+            streak += 1
+            cursor -= timedelta(days=1)
+        return streak
+
     def insert_turn(self, **fields: object) -> Turn:
         row = Turn(**fields)
         self.s.add(row)
@@ -143,6 +210,13 @@ class Repo:
         return self.s.scalars(
             select(Turn).where(Turn.session_id == session_id).order_by(Turn.index.desc())
         ).first()
+
+    def turns_of(self, session_id: str) -> list[Turn]:
+        return list(
+            self.s.scalars(
+                select(Turn).where(Turn.session_id == session_id).order_by(Turn.index)
+            ).all()
+        )
 
     # feedback
     def insert_feedback(self, rows: list[dict]) -> None:
@@ -179,10 +253,22 @@ class Repo:
             source = fields.get("source_turn_id")
             if source:
                 row.source_turn_id = str(source)
+            slug = fields.get("scenario_slug")
+            if slug:
+                row.scenario_slug = str(slug)
         self.s.commit()
 
     def find_chunk(self, chunk_id: str) -> Chunk | None:
         return self.s.get(Chunk, chunk_id)
+
+    def chunks_of_session(self, session_id: str) -> list[Chunk]:
+        """Chunks this session earned: a clean retake stores its turn as the source."""
+        turn_ids = select(Turn.id).where(Turn.session_id == session_id)
+        return list(
+            self.s.scalars(
+                select(Chunk).where(Chunk.source_turn_id.in_(turn_ids)).order_by(Chunk.created_at)
+            ).all()
+        )
 
     def review_chunk(self, chunk_id: str, quality: int) -> None:
         """Move the chunk's SM-2 state after it was heard and retold, so the same sentence is not
@@ -295,11 +381,19 @@ class Repo:
             self.s.refresh(user)
         return user
 
-    def mark_onboarded(self, level: int) -> None:
+    def mark_onboarded(self, level: int, pool: list[str] | None = None) -> None:
         user = self.ensure_user()
         user.listening_level = level
         user.speaking_level = max(1, level - 1)
         user.onboarded_at = naive_utcnow()
+        if pool is not None:
+            user.profile = {**(user.profile or {}), "scenarioPool": pool}
+        self.s.commit()
+
+    def update_scenario_pool(self, slugs: list[str]) -> None:
+        user = self.ensure_user()
+        # JSON columns are not mutation-tracked: replace the dict so the write is seen.
+        user.profile = {**(user.profile or {}), "scenarioPool": slugs}
         self.s.commit()
 
     def update_speaking_level(self, level: int) -> None:

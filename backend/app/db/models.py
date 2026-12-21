@@ -57,6 +57,7 @@ class Scenario(OwnedMixin, Base):
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
     slug: Mapped[str] = mapped_column(String, unique=True)
     domain: Mapped[str] = mapped_column(String)  # daily / dev / client / job
+    title_en: Mapped[str | None] = mapped_column(String, nullable=True)
     role_prompt: Mapped[str] = mapped_column(String)
     goal: Mapped[str] = mapped_column(String)
     chunk_seeds: Mapped[list] = mapped_column(JSON, default=list)

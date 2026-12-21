@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 
+import ScenarioPool, { type ScenarioCard } from '../components/ScenarioPool.vue'
 import { api } from '../lib/api'
-import { movedLabel, reasonLabel, type LevelEvent } from '../lib/level'
+import { LEVEL_DESCRIPTIONS, levelLabel, movedLabel, reasonLabel, type LevelEvent } from '../lib/level'
 
 // No default: a placeholder level would flash the wrong difficulty before the server answers.
 const level = ref<number>()
@@ -10,6 +11,9 @@ const speakingLevel = ref<number>()
 const history = ref<LevelEvent[]>([])
 const spokenTodayMs = ref(0)
 const activeDays = ref(0)
+const scenarios = ref<ScenarioCard[]>([])
+const pool = ref<string[]>([])
+const poolSaved = ref(false)
 const busy = ref(false)
 const failure = ref('')
 
@@ -21,12 +25,16 @@ async function refresh() {
       history: LevelEvent[]
       spokenTodayMs: number
       activeDaysLastWeek: number
+      scenarioPool: string[]
+      scenarios: ScenarioCard[]
     }>('/api/settings')
     level.value = data.level
     speakingLevel.value = data.speakingLevel
     history.value = data.history
     spokenTodayMs.value = data.spokenTodayMs
     activeDays.value = data.activeDaysLastWeek
+    scenarios.value = data.scenarios
+    pool.value = data.scenarioPool
   } catch (err) {
     failure.value = (err as Error).message
   }
@@ -44,6 +52,21 @@ async function adjust(kind: 'too_hard' | 'too_easy', dimension: 'listening' | 's
     })
     // The change writes a level event, so the history has to come from the server again.
     await refresh()
+  } catch (err) {
+    failure.value = (err as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function savePool() {
+  busy.value = true
+  failure.value = ''
+  poolSaved.value = false
+  try {
+    await api.patch<{ scenarioPool: string[] }>('/api/settings/pool', { scenarioPool: pool.value })
+    await refresh()
+    poolSaved.value = true
   } catch (err) {
     failure.value = (err as Error).message
   } finally {
@@ -73,13 +96,21 @@ async function adjust(kind: 'too_hard' | 'too_easy', dimension: 'listening' | 's
       <div class="levels">
         <p class="stat">
           <small>听力档</small>
-          <strong>D{{ level ?? '-' }}</strong>
+          <strong>{{ level ? levelLabel(level) : '-' }}</strong>
           <span>音频语速与句长</span>
+          <template v-if="level && LEVEL_DESCRIPTIONS[level]">
+            <span>英语水平：{{ LEVEL_DESCRIPTIONS[level].ability }}</span>
+            <span>期望目标：{{ LEVEL_DESCRIPTIONS[level].goal }}</span>
+          </template>
         </p>
         <p class="stat">
           <small>表达档</small>
-          <strong>D{{ speakingLevel ?? '-' }}</strong>
+          <strong>{{ speakingLevel ? levelLabel(speakingLevel) : '-' }}</strong>
           <span>回答的用词与句式</span>
+          <template v-if="speakingLevel && LEVEL_DESCRIPTIONS[speakingLevel]">
+            <span>英语水平：{{ LEVEL_DESCRIPTIONS[speakingLevel].ability }}</span>
+            <span>期望目标：{{ LEVEL_DESCRIPTIONS[speakingLevel].goal }}</span>
+          </template>
         </p>
       </div>
       <p class="note">表达档按重说是否采纳自动调整，也可手动微调；表达档不会超过听力档。</p>
@@ -97,6 +128,16 @@ async function adjust(kind: 'too_hard' | 'too_easy', dimension: 'listening' | 's
         </button>
         <button class="ghost" type="button" :disabled="busy" @click="adjust('too_easy', 'speaking')">
           表达太简单
+        </button>
+      </div>
+    </article>
+
+    <article class="card">
+      <h2>场景池</h2>
+      <ScenarioPool v-model="pool" :scenarios="scenarios" />
+      <div class="row">
+        <button class="ghost" type="button" :disabled="busy" @click="savePool">
+          {{ poolSaved ? '已保存' : '保存场景池' }}
         </button>
       </div>
     </article>
