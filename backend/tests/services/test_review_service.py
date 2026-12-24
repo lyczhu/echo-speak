@@ -84,6 +84,22 @@ def seed_chunk(db_session) -> Chunk:
     return Repo(db_session).due_chunks()[0]
 
 
+def submit_full(service, **kwargs):
+    """Submit plus the background stage, refreshed into the shape the route eventually serves."""
+    result = ReviewService.submit_turn(service, **kwargs)
+    if result["analyzePending"]:
+        service.complete_review(result["turnId"])
+        turn = service.repo.find_turn(result["turnId"])
+        result["feedback"] = [
+            {"type": row.type, "reasonZh": row.reason_zh}
+            for row in service.repo.feedback_of_turn(turn.id)
+        ]
+        result["assessmentSkipped"] = turn.assessment is None
+        result["remaining"] = len(service.repo.due_chunks())
+        result["analyzePending"] = False
+    return result
+
+
 def test_the_queue_is_empty_when_nothing_is_due(db_session):
     service = build_service(db_session)
     assert service.next_chunk() == {"done": True, "remaining": 0}
@@ -113,7 +129,7 @@ def test_a_clean_review_moves_the_chunk_out_a_day(db_session):
     service = build_service(db_session)
     chunk_id = service.next_chunk()["chunkId"]
 
-    result = service.submit_turn(chunk_id=chunk_id, audio=REAL_WAV, ext="wav", duration_ms=4000)
+    result = submit_full(service, chunk_id=chunk_id, audio=REAL_WAV, ext="wav", duration_ms=4000)
     assert result["retellOk"] is True
     assert result["remaining"] == 0
     row = db_session.get(Chunk, chunk_id)
@@ -134,7 +150,7 @@ def test_a_missed_review_brings_the_chunk_back(db_session):
     )
     chunk_id = service.next_chunk()["chunkId"]
 
-    result = service.submit_turn(chunk_id=chunk_id, audio=REAL_WAV, ext="wav", duration_ms=4000)
+    result = submit_full(service, chunk_id=chunk_id, audio=REAL_WAV, ext="wav", duration_ms=4000)
     assert result["retellOk"] is False
     assert [item["type"] for item in result["feedback"]] == ["fluency"]
     row = db_session.get(Chunk, chunk_id)
@@ -146,7 +162,7 @@ def test_a_misread_phrase_keeps_the_pass_but_names_the_phone(db_session):
     service = build_service(db_session, assessment=FakeAssessment(phone_score=12))
     chunk_id = service.next_chunk()["chunkId"]
 
-    result = service.submit_turn(chunk_id=chunk_id, audio=REAL_WAV, ext="wav", duration_ms=4000)
+    result = submit_full(service, chunk_id=chunk_id, audio=REAL_WAV, ext="wav", duration_ms=4000)
     assert result["retellOk"] is True
     assert result["feedback"][0]["type"] == "pronunciation"
     row = db_session.get(Chunk, chunk_id)
@@ -164,7 +180,7 @@ def test_a_clean_phone_leaves_no_pronunciation_item(db_session):
     service = build_service(db_session, assessment=FakeAssessment(phone_score=90))
     chunk_id = service.next_chunk()["chunkId"]
 
-    result = service.submit_turn(chunk_id=chunk_id, audio=REAL_WAV, ext="wav", duration_ms=4000)
+    result = submit_full(service, chunk_id=chunk_id, audio=REAL_WAV, ext="wav", duration_ms=4000)
     assert result["feedback"] == []
     # A fresh chunk starts at 2.50 ease; a clean take must not collapse it to the floor.
     assert db_session.get(Chunk, chunk_id).ef == 250
@@ -176,13 +192,13 @@ def test_a_silent_take_is_rejected_before_the_assessment(db_session):
     chunk_id = service.next_chunk()["chunkId"]
 
     with pytest.raises(ValueError, match=EMPTY_TAKE):
-        service.submit_turn(chunk_id=chunk_id, audio=SILENT_WAV, ext="wav", duration_ms=2000)
+        submit_full(service, chunk_id=chunk_id, audio=SILENT_WAV, ext="wav", duration_ms=2000)
 
 
 def test_an_unknown_chunk_is_rejected(db_session):
     service = build_service(db_session)
     with pytest.raises(ValueError, match="unknown chunk"):
-        service.submit_turn(chunk_id="nope", audio=FAKE_AUDIO, ext="wav", duration_ms=300)
+        submit_full(service, chunk_id="nope", audio=FAKE_AUDIO, ext="wav", duration_ms=300)
 
 
 class FailingAssessment(FakeAssessment):
@@ -200,7 +216,7 @@ def test_an_assessment_outage_keeps_recall_but_marks_it_unscored(db_session):
     service = build_service(db_session, assessment=FailingAssessment())
     chunk_id = service.next_chunk()["chunkId"]
 
-    result = service.submit_turn(chunk_id=chunk_id, audio=REAL_WAV, ext="wav", duration_ms=4000)
+    result = submit_full(service, chunk_id=chunk_id, audio=REAL_WAV, ext="wav", duration_ms=4000)
     assert result["assessmentSkipped"] is True
     assert result["retellOk"] is True
     assert result["feedback"] == []

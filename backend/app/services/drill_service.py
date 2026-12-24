@@ -506,10 +506,11 @@ class DrillService:
             "assessmentSkipped": (
                 turn.assessment is None
                 and not turn.analyze_pending
-                and (turn.kind == "repeat_after" or turn.assisted)
+                and (turn.kind in ("repeat_after", "chunk_review") or turn.assisted)
             ),
             "analyzePending": turn.analyze_pending,
             "repeatTarget": self.repo.repeat_target(turn.session_id),
+            "remaining": len(self.repo.due_chunks()),
             "items": [
                 {
                     "type": row.type,

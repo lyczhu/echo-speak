@@ -269,6 +269,9 @@ class Repo:
     def find_chunk(self, chunk_id: str) -> Chunk | None:
         return self.s.get(Chunk, chunk_id)
 
+    def chunk_by_text(self, text_en: str) -> Chunk | None:
+        return self.s.scalar(select(Chunk).where(Chunk.text_en == text_en))
+
     def count_chunks(self) -> int:
         return int(self.s.scalar(select(func.count()).select_from(Chunk)) or 0)
 

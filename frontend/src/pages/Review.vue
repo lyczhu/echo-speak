@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import AudioButton from '../components/AudioButton.vue'
@@ -21,6 +21,7 @@ type ReviewResult = {
   turnId: string
   transcript: string
   retellOk: boolean
+  analyzePending: boolean
   assessmentSkipped?: boolean
   feedback: { type: string; reasonZh: string }[]
   remaining: number
@@ -38,6 +39,12 @@ const failure = ref('')
 const heard = ref(false)
 // Counted so an empty queue can tell "nothing was due" from "the last one was just put back".
 const reviewed = ref(0)
+// The pronunciation score and the schedule move finish after the submit response.
+const analyzing = ref(false)
+let pollAlive = true
+onUnmounted(() => {
+  pollAlive = false
+})
 
 const done = computed(() => task.value?.done === true)
 const remaining = computed(() => result.value?.remaining ?? task.value?.remaining ?? 0)
@@ -46,6 +53,7 @@ const reasons = computed(() => (result.value?.feedback ?? []).map((item) => item
 async function load() {
   result.value = undefined
   heard.value = false
+  analyzing.value = false
   failure.value = ''
   loading.value = true
   try {
@@ -54,6 +62,34 @@ async function load() {
     failure.value = (err as Error).message
   } finally {
     loading.value = false
+  }
+}
+
+async function pollFeedback(turnId: string) {
+  analyzing.value = true
+  try {
+    while (pollAlive) {
+      const fb = await api.get<{
+        analyzePending: boolean
+        assessmentSkipped: boolean
+        remaining: number
+        items: { type: string; reasonZh: string }[]
+      }>(`/api/turns/${turnId}/feedback`)
+      if (!fb.analyzePending) {
+        if (result.value?.turnId === turnId) {
+          result.value.feedback = fb.items
+          result.value.assessmentSkipped = fb.assessmentSkipped
+          result.value.remaining = fb.remaining
+          result.value.analyzePending = false
+        }
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+    }
+  } catch (err) {
+    failure.value = (err as Error).message
+  } finally {
+    analyzing.value = false
   }
 }
 
@@ -74,6 +110,7 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
   try {
     result.value = await api.postForm<ReviewResult>('/api/review/turns', form)
     reviewed.value += 1
+    if (result.value.analyzePending) void pollFeedback(result.value.turnId)
   } catch (err) {
     failure.value = (err as Error).message
   } finally {
@@ -96,6 +133,8 @@ onMounted(load)
 
     <p v-if="failure" class="failure">{{ failure }}</p>
     <p v-if="loading" class="loading">加载中…</p>
+    <p v-if="busy && !result" class="progress-note">正在识别…</p>
+    <p v-if="analyzing" class="progress-note">正在评测…</p>
 
     <template v-if="task">
       <article v-if="done" class="task">
@@ -350,6 +389,12 @@ h1 {
 }
 
 .loading {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: var(--font-small);
+}
+
+.progress-note {
   margin: 0;
   color: var(--c-muted);
   font-size: var(--font-small);

@@ -113,7 +113,13 @@ class CaptureReview:
 
     def submit_turn(self, **kwargs) -> dict:
         self.kwargs = kwargs
-        return {"retellOk": True, "feedback": [], "remaining": 0}
+        return {
+            "retellOk": True,
+            "feedback": [],
+            "remaining": 0,
+            "analyzePending": False,
+            "turnId": "t",
+        }
 
 
 def test_the_review_form_reaches_the_service(client):

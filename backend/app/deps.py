@@ -44,3 +44,12 @@ def analyze_turn_task(turn_id: str) -> None:
         service.complete_analysis(turn_id)
     finally:
         db.close()
+
+
+def analyze_review_task(turn_id: str) -> None:
+    db = SessionLocal()
+    try:
+        service = ReviewService(Repo(db), asr, assessment, tts, hotwords=HOTWORDS)
+        service.complete_review(turn_id)
+    finally:
+        db.close()

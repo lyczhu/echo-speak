@@ -1,6 +1,6 @@
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 
-from app.deps import get_review_service
+from app.deps import analyze_review_task, get_review_service
 from app.services.review_service import ReviewService
 
 router = APIRouter(prefix="/api")
@@ -12,15 +12,21 @@ def next_chunk(service: ReviewService = Depends(get_review_service)) -> dict:
 
 
 @router.post("/review/turns")
-async def submit_turn(
+def submit_turn(
+    background: BackgroundTasks,
     audio: UploadFile = File(...),
     chunk_id: str = Form(alias="chunkId"),
     duration_ms: int = Form(alias="durationMs"),
     service: ReviewService = Depends(get_review_service),
 ) -> dict:
-    data = await audio.read()
+    data = audio.file.read()
     ext = (audio.filename or "clip.webm").rsplit(".", 1)[-1].lower()
     try:
-        return service.submit_turn(chunk_id=chunk_id, audio=data, ext=ext, duration_ms=duration_ms)
+        result = service.submit_turn(
+            chunk_id=chunk_id, audio=data, ext=ext, duration_ms=duration_ms
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    if result["analyzePending"]:
+        background.add_task(analyze_review_task, result["turnId"])
+    return result
