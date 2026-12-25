@@ -5,8 +5,8 @@ from app.db.models import Scenario
 
 # Prompt templates are the partner's lines: the app voices them and the learner answers, so each
 # template must read as the partner's question or statement, never as the learner's own sentence.
-# Three families (direct / angle / premise) at three levels. Level caps: D1 <= 8 words,
-# D2 <= 14 words, D3 free but no stacked clauses. Every template carries 1-2 slots with >= 4
+# Three families (direct / angle / premise) at three levels. Level caps: Lv1 <= 8 words,
+# Lv2 <= 14 words, Lv3 free but no stacked clauses. Every template carries 1-2 slots with >= 4
 # values so pick_prompt can rotate them; slots swap time / object / quantity / detail only,
 # never the task type. hintZh tells the learner what to do after hearing the line.
 # A pronoun clitic right after an opening subordinator ("Since we're ...") is voiced as one

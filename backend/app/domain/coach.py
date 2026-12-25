@@ -5,10 +5,10 @@ from pydantic import BaseModel, Field
 from app.adapters.types import LLMProvider
 from app.domain.drill import can_be_repeat_target
 from app.domain.prompts import LEVEL_PROFILES, LevelProfile, build_hint_prompt, build_system_prompt
-from app.domain.vocab import introduced_rare, length_ratio
+from app.domain.vocab import introduced_rare, length_ratio, tokens
 from app.domain.weakness import WeaknessHint, normalize_text
 
-COACH_PROMPT_VERSION = "coach-v5"
+COACH_PROMPT_VERSION = "coach-v6"
 HINT_PROMPT_VERSION = "hint-v1"
 
 
@@ -38,7 +38,10 @@ def answer_hint(question: str, level: int, llm: LLMProvider) -> Hint:
 def enforce_level(original: str, item: FeedbackDraft, profile: LevelProfile) -> list[str]:
     problems: list[str] = []
     ratio = length_ratio(original, item.sayable_version)
-    if ratio > profile["max_len_ratio"]:
+    added = len(tokens(item.sayable_version)) - len(tokens(original))
+    # On a short original the ratio is punitive (4 words + 1 already 1.25x), so a minimal fix
+    # gets a small absolute budget; longer rewrites still have to meet the ratio cap.
+    if ratio > profile["max_len_ratio"] and added > 2:
         problems.append(f"length {ratio}x > {profile['max_len_ratio']}x")
     rare = introduced_rare(original, item.sayable_version)
     if len(rare) > profile["max_new_words"]:

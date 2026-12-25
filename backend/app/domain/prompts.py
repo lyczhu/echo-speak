@@ -12,19 +12,19 @@ class LevelProfile(TypedDict):
 
 LEVEL_PROFILES: dict[int, LevelProfile] = {
     1: {
-        "description": "CEFR A2: handles short single sentences on very familiar topics.",
+        "description": "CEFR A2: understands slow, clear short sentences on very familiar topics and replies with short single sentences.",
         "sentence_rule": "one clause only, 8 words or fewer, no subordinate clauses",
         "max_len_ratio": 1.2,
         "max_new_words": 0,
     },
     2: {
-        "description": "CEFR A2-B1: reads technical docs without trouble, but listening and speaking are weak.",
+        "description": "CEFR B1: understands clear speech on familiar topics at moderate speed and answers in complete short sentences.",
         "sentence_rule": "one clause, or two short clauses joined by and / but / because / so",
         "max_len_ratio": 1.3,
         "max_new_words": 1,
     },
     3: {
-        "description": "CEFR B1+: joins clauses comfortably and handles familiar work topics.",
+        "description": "CEFR B2: understands connected speech on familiar topics and joins clauses comfortably when speaking.",
         "sentence_rule": "up to two clauses; one relative clause is allowed",
         "max_len_ratio": 1.5,
         "max_new_words": 2,
@@ -60,6 +60,7 @@ Rewrite the single English sentence into a version the student can say out loud 
 11. reason_zh is the only Chinese field: at most 25 characters.
 12. When the message names the question the student is answering, the sentence is their answer: rewrite the answer only, never the question itself, and keep the answer responsive to it.
 13. sayable_version is the final version of that sentence: fold every improvement into it (word order, articles, please, question mark). Never return two items that are two versions of the same sentence; when a politeness or punctuation fix belongs to the same sentence, merge it into that sentence. Each reason_zh must describe a change visible in its own sayable_version, because the repeat turn only says the blocking sentence.
+14. When the message names the question, judge the answer against it: a content word that leaves the answer not responding to the question (saying "four" when asked about a form) is a blocking word-choice error, and the sayable_version substitutes the smallest fix that answers the question. A Yes or No opening does not excuse the rest of the answer: its content words must still be about what the question asks.
 
 {weakness_block}Output JSON only:
 {{"items":[{{"type":"grammar|chunk|fluency|pronunciation","severity":"blocking|noticeable|polish","span":"fragment","sayable_version":"...","advanced_version":"","reason_zh":"...","level_tag":"i|i+1|i+2"}}]}}"""
