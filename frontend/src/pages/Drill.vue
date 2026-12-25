@@ -8,7 +8,7 @@ import SessionReview from '../components/SessionReview.vue'
 import { api } from '../lib/api'
 import { levelLabel } from '../lib/level'
 import { STEPS, progressOf } from '../lib/steps'
-import { retellVerdict } from '../lib/turn'
+import { listenAction, retellVerdict, readAloudVerdict } from '../lib/turn'
 
 // Three layers of help on the answer turn: the question itself, what it means, then a sentence to
 // say. Each tap is a deliberate crutch, so nothing arrives before it is asked for.
@@ -21,6 +21,7 @@ type Task = {
   aiAudioUrl: string
   audioUnavailable?: boolean
   difficulty: number
+  stage?: 'listen' | 'answer'
 }
 
 type FeedbackItem = {
@@ -71,8 +72,8 @@ const heard = ref(false)
 const hintLevel = ref(0)
 const hint = ref<Hint>()
 const hintLoading = ref(false)
-// The retake belongs to the answer card: the feedback names the sentence, the learner says it
-// again right there, and no second task is fetched.
+// The retake belongs to the card that produced it: the answer card says the improved sentence
+// again, the listening card reads the revealed text back; no second task is fetched.
 const target = ref('')
 // The feedback and the sentence share one card until the learner asks to copy it; from then on the
 // sentence is the only thing on screen.
@@ -89,7 +90,7 @@ onUnmounted(() => {
   pollAlive = false
 })
 
-const progress = computed(() => progressOf(task.value?.kind ?? 'listen_retell'))
+const progress = computed(() => progressOf(task.value?.kind ?? 'listen_retell', task.value?.stage))
 const isListen = computed(() => task.value?.kind === 'listen_retell')
 const isAnswer = computed(() => task.value?.kind === 'speak_answer')
 const isRepeat = computed(() => task.value?.kind === 'repeat_after')
@@ -124,7 +125,9 @@ const reasons = computed(() => (result.value?.feedback ?? []).map((item) => item
 const scored = computed(() =>
   (result.value?.feedback ?? []).some((item) => item.type === 'pronunciation'),
 )
-const canRetry = computed(() => repeated.value || (scored.value && !repeatTarget.value))
+const canRetry = computed(
+  () => !isListen.value && (repeated.value || (scored.value && !repeatTarget.value)),
+)
 // The clip follows what the learner is about to say: the question on a listening or answer turn,
 // the sentence to copy once there is one.
 const spokenText = computed(
@@ -232,11 +235,12 @@ async function saveTranscript() {
   savingTranscript.value = true
   failure.value = ''
   try {
-    const got = await api.patch<{ transcript: string }>(
+    const got = await api.patch<{ transcript: string; retellOk: boolean | null }>(
       `/api/turns/${result.value.turnId}/transcript`,
       { text: transcriptDraft.value },
     )
     result.value.transcript = got.transcript
+    result.value.retellOk = got.retellOk
     editingTranscript.value = false
   } catch (err) {
     failure.value = (err as Error).message
@@ -300,6 +304,10 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
     // The retake happens on this card, so the target has to be kept here rather than fetched
     // from the next task.
     if (kind === 'speak_answer' && data.repeatTarget) target.value = data.repeatTarget
+    // A missed retell is read back on this same card once the original text is revealed.
+    if (kind === 'listen_retell' && data.retellOk === false && data.targetText) {
+      target.value = data.targetText
+    }
     result.value = data
     if (data.analyzePending) void pollFeedback(data.turnId, kind)
   } catch (err) {
@@ -386,7 +394,7 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
       <!-- A session resumed mid-retake, or a retake that was asked for again, lands here: the
            sentence to copy and nothing else. -->
       <article v-if="sentenceOnly && repeatTarget" class="task">
-        <p class="step">改后再说</p>
+        <p class="step">{{ task?.stage === 'listen' ? '照着读一遍' : '改后再说' }}</p>
         <h2 class="sayable">{{ repeatTarget }}</h2>
       </article>
 
@@ -435,12 +443,19 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
 
         <template v-if="isListen">
           <article v-if="!showingTarget" class="verdict" :class="{ hit: result.retellOk }">
-            <p class="verdict-line">{{ retellVerdict(Boolean(result.retellOk)) }}</p>
+            <p class="verdict-line">
+              {{
+                repeatTarget && repeated
+                  ? readAloudVerdict(Boolean(result.retellOk))
+                  : retellVerdict(Boolean(result.retellOk))
+              }}
+            </p>
             <template v-if="result.targetText">
               <p class="label">原文</p>
               <p class="origin">{{ result.targetText }}</p>
             </template>
           </article>
+          <p v-if="repeatTarget && !repeated" class="hint">照着原文读一遍，读对再进回答关</p>
         </template>
 
         <article v-else-if="!sentenceOnly && repeatTarget" class="task">
@@ -490,7 +505,14 @@ async function onRecorded({ blob, ext, ms }: { blob: Blob; ext: string; ms: numb
           :src="audioSrc"
           label="再听一遍"
         />
-        <button class="primary" type="button" :disabled="busy" @click="load()">下一步</button>
+        <RecordButton
+          v-if="listenAction(Boolean(repeatTarget), repeated, result?.retellOk) === 'record'"
+          :disabled="busy"
+          @recorded="onRecorded"
+        />
+        <button v-else class="primary" type="button" :disabled="busy" @click="load()">
+          下一步
+        </button>
       </template>
       <template v-else-if="repeatTarget && !sentenceOnly">
         <button class="primary" type="button" :disabled="busy" @click="showingTarget = true">

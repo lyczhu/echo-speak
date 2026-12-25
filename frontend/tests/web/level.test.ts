@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { levelLabel, movedLabel, reasonLabel, type LevelEvent } from '../../src/lib/level'
+import { LEVEL_DESCRIPTIONS, levelLabel, movedLabel, reasonLabel, type LevelEvent } from '../../src/lib/level'
 
 function event(overrides: Partial<LevelEvent> = {}): LevelEvent {
   return {
@@ -53,4 +53,10 @@ test('the converged reason enum reads by direction and evidence', () => {
   expect(reasonLabel(event({ reason: 'retell_miss', fromLevel: 3, toLevel: 2 }))).toBe(
     '连续两场复述没通过，自动降听力档',
   )
+})
+
+test('the level self-reports rise with the CEFR anchors', () => {
+  // LV2 anchors B1 (normal-speed familiar topics), LV3 anchors B2 (fluent connected speech).
+  expect(LEVEL_DESCRIPTIONS[2].ability).toContain('常速')
+  expect(LEVEL_DESCRIPTIONS[3].ability).toContain('流畅')
 })

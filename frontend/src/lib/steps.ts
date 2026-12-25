@@ -7,14 +7,15 @@ export const STEPS: { kind: TurnKind; label: string }[] = [
   { kind: 'speak_answer', label: '说出口' },
 ]
 
-export function progressOf(kind: TaskKind): { index: number; total: number; label: string } {
+export function progressOf(kind: TaskKind, stage?: string): { index: number; total: number; label: string } {
   if (kind === 'settle') {
     return { index: STEPS.length, total: STEPS.length, label: '完成' }
   }
-  // A repeat task only reaches the client when a session is resumed mid-retake; it is the same
-  // stage as the answer that produced it.
+  // A repeat task reaches the client when a session is resumed mid-retake. The listening
+  // read-aloud is the uptake of the listening turn; the answer retake belongs to the answer.
   if (kind === 'repeat_after') {
-    return { index: 1, total: STEPS.length, label: '说出口' }
+    const index = stage === 'listen' ? 0 : 1
+    return { index, total: STEPS.length, label: STEPS[index].label }
   }
   const found = STEPS.findIndex((step) => step.kind === kind)
   const index = found === -1 ? 0 : found
