@@ -55,6 +55,15 @@ export function turnMarker(turn: ReviewTurn): 'blocking' | 'clean' {
   return turn.feedback.some((item) => item.severity === 'blocking') ? 'blocking' : 'clean'
 }
 
+// The reviewed sentence stays due until the background analysis moves its schedule, so advancing
+// before that analysis lands would serve the same sentence again.
+export function reviewAdvanceBlocked(
+  result: { analyzePending: boolean } | undefined,
+  busy: boolean,
+): boolean {
+  return busy || !result || result.analyzePending
+}
+
 // What the learner actually said this session, deduped: the read-only chips.
 export function spokenExpressions(turns: ReviewTurn[]): string[] {
   return [...new Set(turns.map((turn) => turn.transcript.trim()).filter(Boolean))]

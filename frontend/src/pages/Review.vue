@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router'
 import AudioButton from '../components/AudioButton.vue'
 import RecordButton from '../components/RecordButton.vue'
 import { api } from '../lib/api'
+import { reviewAdvanceBlocked } from '../lib/review'
 
 // A review is one sentence at a time: hear it, say it back, find out whether it came back whole.
 // The sentence stays hidden until it is graded, so saying it is recall rather than reading.
@@ -189,7 +190,12 @@ onMounted(load)
           class="bar-audio"
           :src="task.audioUrl ?? ''"
         />
-        <button class="primary" type="button" :disabled="busy" @click="load">
+        <button
+          class="primary"
+          type="button"
+          :disabled="reviewAdvanceBlocked(result, busy)"
+          @click="load"
+        >
           {{ remaining > 0 ? '下一句' : '复习完成' }}
         </button>
       </template>

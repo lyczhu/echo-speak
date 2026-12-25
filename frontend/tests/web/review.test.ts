@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 
 import {
+  reviewAdvanceBlocked,
   reviewCards,
   spokenExpressions,
   turnMarker,
@@ -80,4 +81,13 @@ test('spoken expressions dedupe and drop empty transcripts', () => {
       turn({ index: 3, transcript: 'Nice to meet you.' }),
     ]),
   ).toEqual(['I think it is good.', 'Nice to meet you.'])
+})
+
+test('advancing waits for the schedule move to land', () => {
+  // The reviewed sentence stays due until the background analysis moves its schedule; advancing
+  // before that would serve the same sentence again.
+  expect(reviewAdvanceBlocked({ analyzePending: true }, false)).toBe(true)
+  expect(reviewAdvanceBlocked({ analyzePending: false }, false)).toBe(false)
+  expect(reviewAdvanceBlocked({ analyzePending: false }, true)).toBe(true)
+  expect(reviewAdvanceBlocked(undefined, false)).toBe(true)
 })
