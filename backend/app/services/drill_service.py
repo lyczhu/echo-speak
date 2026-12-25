@@ -18,7 +18,6 @@ from app.domain.drill import (
     can_be_repeat_target,
     echoes_prompt,
     pick_prompt,
-    plan_task,
     retell_ok,
 )
 from app.domain.level import next_level, next_speaking_level
@@ -122,42 +121,52 @@ class DrillService:
         scenario = (
             self.repo.find_scenario_by_id(session.scenario_id) if session.scenario_id else None
         )
-        turn_count = self.repo.count_turns(session_id)
         last = self.repo.last_turn(session_id)
-        target = self.repo.repeat_target(session_id) if turn_count >= 2 else None
-        if last and (last.kind == "repeat_after" or last.assisted):
-            # The retake is the uptake of the answer, and a reading take is an imitation: neither
-            # leaves anything to do in this session.
-            task = {"kind": "settle", "promptText": "", "hintZh": "这一轮练完了"}
-        elif target:
-            task = {
-                "kind": "repeat_after",
-                "promptText": target,
-                "hintZh": "照着改后的版本再说一遍",
-                "targetText": target,
-            }
-        elif turn_count >= 2:
-            # Nothing survived the feedback (a good answer, an echo, or only fragments), so there is
-            # nothing to say back; ending here beats issuing answer turns the learner cannot finish.
-            task = {"kind": "settle", "promptText": "", "hintZh": "这次没有要改的句子"}
-        else:
+        if last is None:
             # The current session is already inserted, so subtract it to get "sessions before this one".
             session_index = (
                 max(0, self.repo.count_sessions_for_scenario(scenario.id) - 1) if scenario else 0
             )
-            prompt_text, hint_zh = pick_prompt(
+            prompt_text, _ = pick_prompt(
                 scenario.prompts if scenario else [],
                 level=session.difficulty,
                 session_index=session_index,
             )
-            # The listening turn always plays the scene's own question: reviewing saved chunks is
-            # its own mode, so a session never mixes two unrelated sentences.
-            task = plan_task(turn_count, prompt_text, prompt_text)
-            # The scene hint tells the learner what to answer, which only applies once the
-            # listening turn is done; that turn keeps its own instruction to retell what was heard.
-            if task["kind"] != "listen_retell":
-                task["hintZh"] = hint_zh or task["hintZh"]
             self.repo.update_session_prompt(session_id, prompt_text)
+            task = {
+                "kind": "listen_retell",
+                "promptText": prompt_text,
+                "hintZh": "先听，然后说说你听到什么",
+            }
+        elif last.kind == "listen_retell" and not last.retell_ok:
+            task = self._read_aloud_task(session)
+        elif last.kind == "repeat_after" and not self.repo.has_answer_turn(session_id):
+            # The listening read-aloud gates the answer turn: only a clean reading moves on.
+            task = (
+                self._answer_task(session, scenario)
+                if last.retell_ok
+                else self._read_aloud_task(session)
+            )
+        elif last.kind == "repeat_after" or last.assisted:
+            # The retake is the uptake of the answer, and a reading take is an imitation: neither
+            # leaves anything to do in this session.
+            task = {"kind": "settle", "promptText": "", "hintZh": "这一轮练完了"}
+        elif last.kind == "speak_answer":
+            target = self.repo.repeat_target(session_id)
+            if target:
+                task = {
+                    "kind": "repeat_after",
+                    "promptText": target,
+                    "hintZh": "照着改后的版本再说一遍",
+                    "targetText": target,
+                    "stage": "answer",
+                }
+            else:
+                # Nothing survived the feedback (a good answer, an echo, or only fragments), so
+                # there is nothing to say back.
+                task = {"kind": "settle", "promptText": "", "hintZh": "这次没有要改的句子"}
+        else:
+            task = self._answer_task(session, scenario)
 
         audio_url = ""
         audio_unavailable = False
@@ -179,6 +188,30 @@ class DrillService:
             "aiAudioUrl": audio_url,
             "audioUnavailable": audio_unavailable,
             "difficulty": session.difficulty,
+        }
+
+    def _read_aloud_task(self, session: DrillSession) -> dict:
+        return {
+            "kind": "repeat_after",
+            "promptText": session.prompt_text,
+            "hintZh": "照着原文读一遍，读对再回答",
+            "targetText": session.prompt_text,
+            "stage": "listen",
+        }
+
+    def _answer_task(self, session: DrillSession, scenario) -> dict:
+        session_index = (
+            max(0, self.repo.count_sessions_for_scenario(scenario.id) - 1) if scenario else 0
+        )
+        _, hint_zh = pick_prompt(
+            scenario.prompts if scenario else [],
+            level=session.difficulty,
+            session_index=session_index,
+        )
+        return {
+            "kind": "speak_answer",
+            "promptText": session.prompt_text,
+            "hintZh": hint_zh or "用你自己的话说",
         }
 
     # --- hint ---
@@ -230,9 +263,19 @@ class DrillService:
         path, mime = store_audio(audio, ext)
         # The repeat target is whatever the server told the learner to say; accepting it from the
         # request would let a client grade itself against a sentence of its own choosing.
-        target_text = self.repo.repeat_target(session_id) if kind == "repeat_after" else None
-        if kind == "repeat_after" and not target_text:
-            raise ValueError("no feedback item to repeat")
+        target_text = None
+        if kind == "repeat_after":
+            if self.repo.has_answer_turn(session_id):
+                target_text = self.repo.repeat_target(session_id)
+            elif any(
+                turn.kind == "listen_retell" and turn.retell_ok is False
+                for turn in self.repo.turns_of(session_id)
+            ):
+                # The listening read-aloud says the heard sentence back; the text is already on
+                # screen, so the target is the prompt itself, not a coach rewrite.
+                target_text = session.prompt_text
+            if not target_text:
+                raise ValueError("no feedback item to repeat")
         if assisted:
             # Reading the reference answer is an imitation, so that answer is the sentence to
             # score against; without it the client skipped the hint it claims to have read.
@@ -293,6 +336,10 @@ class DrillService:
                 echo = True
             else:
                 pending = True
+        if kind == "repeat_after":
+            # The client gates the listening read-aloud on this verdict; the answer retake only
+            # reports it.
+            retell = retell_ok(asr_result.text, target_text or "")
 
         turn = self.repo.insert_turn(
             session_id=session_id,
@@ -309,7 +356,7 @@ class DrillService:
             assisted=assisted,
         )
         if drafts:
-            self._store_feedback(turn.id, drafts, assisted=False)
+            self._store_feedback(turn.id, drafts, assisted=False, in_repeat=False)
 
         return {
             "turnId": turn.id,
@@ -346,6 +393,12 @@ class DrillService:
             return False
         session = self.repo.find_session(turn.session_id)
         transcript = turn.transcript or ""
+        # A repeat belongs to the answer stage only when an answer turn precedes it; the listening
+        # read-aloud must not earn answer chunks or answer weaknesses.
+        answer_repeat = turn.kind == "repeat_after" and any(
+            t.kind == "speak_answer" and t.index < turn.index
+            for t in self.repo.turns_of(turn.session_id)
+        )
 
         if turn.kind == "speak_answer" and not turn.assisted:
             question = (session.prompt_text or "") if session else ""
@@ -418,7 +471,7 @@ class DrillService:
         if pitch:
             self.repo.bump_weakness("phoneme", phoneme_key(*pitch))
         if (
-            turn.kind == "repeat_after"
+            answer_repeat
             and turn.target_text
             and not retell_ok(transcript, turn.target_text)
         ):
@@ -429,7 +482,7 @@ class DrillService:
         # with sentences the learner never managed to say. The content check matters because the
         # assessment compares the audio to ref_text even when the learner said something else.
         if (
-            turn.kind == "repeat_after"
+            answer_repeat
             and not any(item.severity == "blocking" for item in pronounced)
             and retell_ok(transcript, turn.target_text or "")
         ):
@@ -459,14 +512,17 @@ class DrillService:
             record["input_units"] = usage[0] + usage[1]
             record["cost_estimate"] = llm_cost(usage[0], usage[1])
 
-    def _store_feedback(self, turn_id: str, chosen: list[FeedbackDraft], *, assisted: bool) -> None:
+    def _store_feedback(
+        self, turn_id: str, chosen: list[FeedbackDraft], *, assisted: bool, in_repeat: bool = True
+    ) -> None:
         # Blocking items are what the repeat turn exists for, but a fragment names the fix without
         # giving a sentence to say back, so only targets that pass can_be_repeat_target are marked.
         blocking = [item for item in chosen if item.severity == "blocking"]
-        # An assisted take has nothing to say back: the sentence was the reference already.
+        # An assisted take has nothing to say back: the sentence was the reference already. A
+        # listening miss is read back inside its own turn, never through the answer repeat pool.
         targetable = (
             []
-            if assisted
+            if assisted or not in_repeat
             else [
                 item
                 for item in (blocking or chosen[:1])
@@ -532,8 +588,15 @@ class DrillService:
         cleaned = text.strip()
         if not cleaned:
             raise ValueError("修正后的文本不能为空")
-        self.repo.update_turn(turn_id, transcript=cleaned, transcript_edited=True)
-        return {"transcript": cleaned, "transcriptEdited": True}
+        # The listening gate judges the transcript against the target, so a correction re-runs
+        # that verdict; otherwise a reading the ASR misheard stays locked after being fixed.
+        retell = None
+        if turn.kind in ("listen_retell", "repeat_after") and turn.target_text:
+            retell = retell_ok(cleaned, turn.target_text)
+        self.repo.update_turn(
+            turn_id, transcript=cleaned, transcript_edited=True, retell_ok=retell
+        )
+        return {"transcript": cleaned, "transcriptEdited": True, "retellOk": retell}
 
     def session_summary(self, session_id: str) -> dict:
         """Everything the result page reviews: each turn with its feedback and recording, plus
@@ -787,7 +850,7 @@ class DrillService:
             )
             return {"ok": True}
         # `source` records who decided, `reason` records why. A skip has to be distinguishable
-        # from a real pick, otherwise the history cannot tell "chose D1" from "took the default".
+        # from a real pick, otherwise the history cannot tell "chose Lv1" from "took the default".
         self.repo.insert_level_event(
             dimension="listening",
             from_level=previous,

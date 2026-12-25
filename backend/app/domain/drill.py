@@ -157,21 +157,3 @@ def echoes_prompt(transcript: str, prompt: str) -> bool:
     return (
         len(wanted & got) / len(wanted) >= ECHO_OVERLAP and len(got - wanted) <= ECHO_MAX_NEW_WORDS
     )
-
-
-def plan_task(turn_count: int, listen_prompt: str, answer_prompt: str | None = None) -> dict:
-    """One session walks listen -> answer -> feedback -> repeat -> settle. When a chunk is due, the
-    listening turn replays that chunk while the answer turn still uses the scene's question."""
-    if turn_count == 0:
-        return {
-            "kind": "listen_retell",
-            "promptText": listen_prompt,
-            "hintZh": "先听，然后说说你听到什么",
-        }
-    if turn_count == 1:
-        return {
-            "kind": "speak_answer",
-            "promptText": answer_prompt or listen_prompt,
-            "hintZh": "用你自己的话说",
-        }
-    raise ValueError("repeat prompt must come from the chosen feedback item")

@@ -159,21 +159,34 @@ class Repo:
         return int(self.s.scalar(statement) or 0)
 
     def repeat_target(self, session_id: str) -> str | None:
-        """The repeat turn must say the same sentence the feedback proposed, never one the client sends.
+        """The answer retake must say the sentence the coach proposed for the answer itself.
 
-        Rows written before the target check existed may carry a fragment, so the filter runs on
-        read as well.
+        Listening misses are read back inside the listening turn, so their feedback never enters
+        this pool. Rows written before the target check existed may carry a fragment, so the
+        filter runs on read as well.
         """
         rows = self.s.scalars(
             select(FeedbackItem)
             .join(Turn, Turn.id == FeedbackItem.turn_id)
-            .where(Turn.session_id == session_id, FeedbackItem.show_in_repeat.is_(True))
+            .where(
+                Turn.session_id == session_id,
+                Turn.kind == "speak_answer",
+                FeedbackItem.show_in_repeat.is_(True),
+            )
             .order_by(FeedbackItem.created_at.desc())
         ).all()
         return next(
             (row.sayable_version for row in rows if can_be_repeat_target(row.sayable_version)),
             None,
         )
+
+    def has_answer_turn(self, session_id: str) -> bool:
+        statement = (
+            select(func.count())
+            .select_from(Turn)
+            .where(Turn.session_id == session_id, Turn.kind == "speak_answer")
+        )
+        return int(self.s.scalar(statement) or 0) > 0
 
     def active_days_last_week(self) -> int:
         since = naive_utcnow() - timedelta(days=7)
@@ -401,7 +414,7 @@ class Repo:
 
     def ensure_user(self) -> User:
         """The app is single-user, so the row is created on first read. Without it every caller
-        invents its own fallback level and a fresh install reports D2 in settings but drills at D1."""
+        invents its own fallback level and a fresh install reports Lv2 in settings but drills at Lv1."""
         user = self.get_user()
         if user is None:
             user = User(id="local", profile={"goalNote": "", "vocabEstimate": 3000})
@@ -514,7 +527,12 @@ class Repo:
                     )
                 )
                 blocking = int(self.s.scalar(statement) or 0)
-            repeats = [turn for turn in turns if turn.kind == "repeat_after"]
+            repeats = [
+                turn
+                for turn in turns
+                if turn.kind == "repeat_after"
+                and turn.index > min(t.index for t in turns if t.kind == "speak_answer")
+            ]
             stats.append(
                 ExpressionSession(
                     blocking=blocking,

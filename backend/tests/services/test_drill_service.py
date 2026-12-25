@@ -772,7 +772,11 @@ def test_transcript_correction_keeps_the_analysis(db_session):
     before = service.get_feedback(result["turnId"])["items"]
 
     got = service.edit_transcript(result["turnId"], "  I think it is fine.  ")
-    assert got == {"transcript": "I think it is fine.", "transcriptEdited": True}
+    assert got == {
+        "transcript": "I think it is fine.",
+        "transcriptEdited": True,
+        "retellOk": None,
+    }
 
     feedback = service.get_feedback(result["turnId"])
     assert feedback["transcript"] == "I think it is fine."
@@ -1586,3 +1590,234 @@ def test_a_session_that_agrees_resets_the_conflict_streak(db_session):
         session = add_retell_session(service, ok=ok)
         service.finish_session(session.id)
         assert service.repo.ensure_user().listening_level == 2
+
+
+def miss_retell(service, session_id):
+    return submit_full(
+        service,
+        session_id=session_id,
+        kind="listen_retell",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=4000,
+    )
+
+
+def test_a_failed_retell_is_read_back_before_the_answer_turn(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), WrongASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    session = service.start_session("daily.greeting")
+    question = service.next_task(session.id)["promptText"]
+    assert miss_retell(service, session.id)["retellOk"] is False
+
+    task = service.next_task(session.id)
+    assert task["kind"] == "repeat_after"
+    assert task["promptText"] == question
+    assert task["stage"] == "listen"
+
+    reader = DrillService(
+        Repo(db_session), EchoASR(question), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    read = submit_full(
+        reader,
+        session_id=session.id,
+        kind="repeat_after",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=4000,
+    )
+    assert read["retellOk"] is True
+    assert service.next_task(session.id)["kind"] == "speak_answer"
+
+
+def test_a_failed_read_aloud_stays_before_the_answer_turn(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), WrongASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    session = service.start_session("daily.greeting")
+    question = service.next_task(session.id)["promptText"]
+    miss_retell(service, session.id)
+
+    wrong_reader = DrillService(
+        Repo(db_session), WrongASR(), QuietAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    read = submit_full(
+        wrong_reader,
+        session_id=session.id,
+        kind="repeat_after",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=4000,
+    )
+    assert read["retellOk"] is False
+    task = service.next_task(session.id)
+    assert task["kind"] == "repeat_after"
+    assert task["stage"] == "listen"
+
+    reader = DrillService(
+        Repo(db_session), EchoASR(question), QuietAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    submit_full(
+        reader,
+        session_id=session.id,
+        kind="repeat_after",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=4000,
+    )
+    assert service.next_task(session.id)["kind"] == "speak_answer"
+
+
+def test_the_answer_card_never_repeats_the_question_after_a_retell_miss(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), WrongASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    session = service.start_session("daily.greeting")
+    question = service.next_task(session.id)["promptText"]
+    miss_retell(service, session.id)
+    reader = DrillService(
+        Repo(db_session), EchoASR(question), QuietAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    submit_full(
+        reader,
+        session_id=session.id,
+        kind="repeat_after",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=4000,
+    )
+
+    answerer = DrillService(
+        Repo(db_session),
+        EchoASR("No, I can handle it. Thanks."),
+        FakeAssessment(),
+        FakeTTS(),
+        CaptureLLM(),
+        hotwords=[],
+    )
+    result = submit_full(
+        answerer,
+        session_id=session.id,
+        kind="speak_answer",
+        audio=FAKE_AUDIO,
+        ext="wav",
+        duration_ms=4000,
+    )
+    assert result["repeatTarget"] is None
+    assert service.next_task(session.id)["kind"] == "settle"
+
+
+def test_the_listening_read_aloud_earns_no_chunk(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), WrongASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    session = service.start_session("daily.greeting")
+    question = service.next_task(session.id)["promptText"]
+    miss_retell(service, session.id)
+    reader = DrillService(
+        Repo(db_session), EchoASR(question), QuietAssessment(), FakeTTS(), QuietLLM(), hotwords=[]
+    )
+    submit_full(
+        reader,
+        session_id=session.id,
+        kind="repeat_after",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=4000,
+    )
+    assert service.library()["due"] == []
+    assert [(row.kind, row.key) for row in service.repo.list_weakness()] == [
+        ("fluency", "retell_miss")
+    ]
+
+
+def test_a_failed_read_aloud_adds_no_missing_chunk(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), WrongASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    session = service.start_session("daily.greeting")
+    service.next_task(session.id)
+    miss_retell(service, session.id)
+    wrong_reader = DrillService(
+        Repo(db_session), WrongASR(), QuietAssessment(), FakeTTS(), QuietLLM(), hotwords=[]
+    )
+    submit_full(
+        wrong_reader,
+        session_id=session.id,
+        kind="repeat_after",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=4000,
+    )
+    assert [(row.kind, row.key, row.evidence_count) for row in service.repo.list_weakness()] == [
+        ("fluency", "retell_miss", 1)
+    ]
+
+
+def test_expression_stats_skip_the_listening_read_aloud(db_session):
+    service = build_service(db_session)
+    scenario = service.repo.find_scenario_by_slug("dev.standup")
+    session = service.repo.insert_session(scenario_id=scenario.id, difficulty=2)
+    service.repo.insert_turn(
+        session_id=session.id, index=0, kind="listen_retell", transcript="x", retell_ok=False
+    )
+    service.repo.insert_turn(
+        session_id=session.id,
+        index=1,
+        kind="repeat_after",
+        transcript="question",
+        retell_ok=True,
+        target_text="question",
+    )
+    service.repo.insert_turn(
+        session_id=session.id, index=2, kind="speak_answer", transcript="x", retell_ok=None
+    )
+    service.repo.update_session(session.id, status="completed", ended_at=naive_utcnow())
+
+    assert service.repo.recent_expression_stats(2) == [
+        ExpressionSession(blocking=0, repeats=0, adopted=0)
+    ]
+
+
+def test_transcript_correction_reopens_the_listening_gate(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), WrongASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    session = service.start_session("daily.greeting")
+    question = service.next_task(session.id)["promptText"]
+    result = miss_retell(service, session.id)
+
+    got = service.edit_transcript(result["turnId"], question)
+    assert got["retellOk"] is True
+    assert service.repo.find_turn(result["turnId"]).retell_ok is True
+    assert service.next_task(session.id)["kind"] == "speak_answer"
+
+
+def test_transcript_correction_updates_the_read_aloud_verdict(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), WrongASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    session = service.start_session("daily.greeting")
+    question = service.next_task(session.id)["promptText"]
+    miss_retell(service, session.id)
+    read = submit_full(
+        service,
+        session_id=session.id,
+        kind="repeat_after",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=4000,
+    )
+    assert read["retellOk"] is False
+
+    got = service.edit_transcript(read["turnId"], question)
+    assert got["retellOk"] is True
+    assert service.next_task(session.id)["kind"] == "speak_answer"
