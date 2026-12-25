@@ -57,3 +57,22 @@ def test_5xx_is_retryable(monkeypatch):
     with pytest.raises(ProviderError) as info:
         AudioASR().transcribe(b"x", ext="mp3")
     assert info.value.retryable is True
+
+
+def test_requests_english_only_recognition(monkeypatch):
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"sentence": {"text": "ok"}}
+
+    def fake_post(url, headers, json, timeout):  # noqa: A002
+        captured["payload"] = json
+        return FakeResponse()
+
+    monkeypatch.setattr("app.adapters.asr.httpx.post", fake_post)
+    AudioASR().transcribe(b"x", ext="mp3")
+    assert captured["payload"]["parameters"]["language_hints"] == ["en"]

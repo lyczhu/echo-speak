@@ -24,6 +24,8 @@ class AudioASR:
             audio = to_mp3(audio, ext)
             ext = "mp3"
 
+        # The product drills English only; left to auto-detect, short unclear clips come back as
+        # other languages (a Thai transcript for an English reading), so the language is pinned.
         payload: dict = {
             "model": self.model,
             "input": {
@@ -42,7 +44,7 @@ class AudioASR:
                     }
                 ]
             },
-            "parameters": {"format": ext},
+            "parameters": {"format": ext, "language_hints": ["en"]},
         }
         # A weak weight makes the transcript worse (engine logs -> net engine logs in the probe),
         # so the weight is a setting rather than a per-call argument.
