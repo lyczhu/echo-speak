@@ -37,12 +37,12 @@ onMounted(async () => {
   try {
     const data = await api.get<{
       due: Chunk[]
-      weak: { kind: string; key: string; evidenceCount: number }[]
+      weak: { kind: string; key: string; evidenceCount: number; text?: string | null }[]
     }>('/api/library')
     due.value = data.due
     weak.value = data.weak.map((item) => ({
       key: item.key,
-      ...describeWeak(item.kind, item.key, item.evidenceCount),
+      ...describeWeak(item.kind, item.key, item.evidenceCount, item.text),
     }))
     const page = await api.get<{ items: (Chunk & { scenarioSlug?: string | null })[]; total: number }>(
       `/api/library/chunks?limit=${PAGE_SIZE}&offset=0`,

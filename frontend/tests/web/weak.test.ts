@@ -35,11 +35,25 @@ test('a missing chunk is a phrase that can be played back', () => {
   })
 })
 
-test('a fluency weakness has no clip to play', () => {
-  expect(describeWeak('fluency', 'retell_miss', 3)).toEqual({
-    word: '复述没抓住',
-    phone: '关键信息',
+test('a fluency weakness names the missed sentence and can be played back', () => {
+  expect(describeWeak('fluency', 'is it your phone again', 3)).toEqual({
+    word: 'is it your phone again',
+    phone: '复述没抓住',
     count: 3,
-    speakable: false,
+    speakable: true,
   })
+})
+
+test('a sentence weakness displays the readable original when provided', () => {
+  expect(
+    describeWeak('fluency', 'is it your phone again', 2, 'Is it your phone again?'),
+  ).toEqual({
+    word: 'Is it your phone again?',
+    phone: '复述没抓住',
+    count: 2,
+    speakable: true,
+  })
+  expect(
+    describeWeak('missing_chunk', 'i think it is fine', 1, 'I think it is fine.').word,
+  ).toBe('I think it is fine.')
 })

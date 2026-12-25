@@ -17,7 +17,7 @@ from app.db.models import Session as DrillSession
 from app.domain.drill import can_be_repeat_target
 from app.domain.level import ExpressionSession
 from app.domain.sm2 import Sm2State, review
-from app.domain.weakness import WeaknessHint, WeaknessKind
+from app.domain.weakness import WeaknessHint, WeaknessKind, normalize_text
 from app.lib.time import local_day_start_utc, to_local
 
 # Ties follow the product's own order: daily life first, then work scenes, instead of whatever
@@ -341,6 +341,22 @@ class Repo:
 
     def list_weakness(self) -> list[Weakness]:
         return list(self.s.scalars(select(Weakness).order_by(Weakness.evidence_count.desc())).all())
+
+    def source_texts(self) -> dict[str, str]:
+        """Normalized key -> original readable text, recovered from turns and chunks for display.
+
+        Weakness keys are normalized for accumulation; the casing and punctuation live in the
+        source sentence (a turn's target or a chunk), so the library shows that, not the bare key.
+        """
+        texts: dict[str, str] = {}
+        for (target,) in self.s.execute(
+            select(Turn.target_text).where(Turn.target_text.is_not(None))
+        ):
+            if target:
+                texts.setdefault(normalize_text(target), target)
+        for (text_en,) in self.s.execute(select(Chunk.text_en)):
+            texts.setdefault(normalize_text(text_en), text_en)
+        return texts
 
     def recurring_weaknesses(self, min_count: int = 3, limit: int = 3) -> list[WeaknessHint]:
         rows = self.s.scalars(

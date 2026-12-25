@@ -317,7 +317,7 @@ class DrillService:
             target_text = session.prompt_text
             retell = retell_ok(asr_result.text, target_text or "")
             if not retell:
-                self.repo.bump_weakness("fluency", "retell_miss")
+                self.repo.bump_weakness("fluency", normalize_text(target_text or ""))
                 drafts = [
                     FeedbackDraft(
                         type="fluency",
@@ -717,12 +717,18 @@ class DrillService:
         return level
 
     def library(self) -> dict:
+        texts = self.repo.source_texts()
         return {
             "due": [
                 {"textEn": row.text_en, "intentZh": row.intent_zh} for row in self.repo.due_chunks()
             ],
             "weak": [
-                {"kind": row.kind, "key": row.key, "evidenceCount": row.evidence_count}
+                {
+                    "kind": row.kind,
+                    "key": row.key,
+                    "evidenceCount": row.evidence_count,
+                    "text": texts.get(row.key),
+                }
                 for row in self.repo.list_weakness()
             ],
         }

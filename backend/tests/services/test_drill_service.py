@@ -12,6 +12,7 @@ from app.db.seed import seed_scenarios
 from app.domain.coach import FeedbackDraft
 from app.domain.drill import SPEED_BY_LEVEL, retell_ok
 from app.domain.level import ExpressionSession
+from app.domain.weakness import normalize_text
 from app.lib.cost import asr_cost
 from app.services.drill_service import DrillService
 from tests.helpers.wav import build_wav
@@ -1292,7 +1293,7 @@ def test_a_failed_retell_records_a_fluency_weakness(db_session):
         Repo(db_session), WrongASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
     )
     session = service.start_session("daily.greeting")
-    service.next_task(session.id)
+    question = service.next_task(session.id)["promptText"]
 
     submit_full(
         service,
@@ -1303,8 +1304,23 @@ def test_a_failed_retell_records_a_fluency_weakness(db_session):
         duration_ms=4000,
     )
     assert [(row.kind, row.key, row.evidence_count) for row in service.repo.list_weakness()] == [
-        ("fluency", "retell_miss", 1)
+        ("fluency", normalize_text(question), 1)
     ]
+
+
+def test_library_weakness_shows_the_readable_sentence(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), WrongASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    session = service.start_session("daily.greeting")
+    question = service.next_task(session.id)["promptText"]
+    miss_retell(service, session.id)
+
+    fluency = next(w for w in service.library()["weak"] if w["kind"] == "fluency")
+    # The key stays normalized for accumulation; the display recovers the original casing/punctuation.
+    assert fluency["key"] == normalize_text(question)
+    assert fluency["text"] == question
 
 
 def test_a_missed_repeat_records_the_missing_chunk(db_session):
@@ -1340,7 +1356,7 @@ def test_library_reports_the_weakness_kind(db_session):
     service.repo.bump_weakness("missing_chunk", "i think it is fine")
 
     assert service.library()["weak"] == [
-        {"kind": "missing_chunk", "key": "i think it is fine", "evidenceCount": 1}
+        {"kind": "missing_chunk", "key": "i think it is fine", "evidenceCount": 1, "text": None}
     ]
 
 
@@ -1732,7 +1748,7 @@ def test_the_listening_read_aloud_earns_no_chunk(db_session):
     )
     assert service.library()["due"] == []
     assert [(row.kind, row.key) for row in service.repo.list_weakness()] == [
-        ("fluency", "retell_miss")
+        ("fluency", normalize_text(question))
     ]
 
 
@@ -1742,7 +1758,7 @@ def test_a_failed_read_aloud_adds_no_missing_chunk(db_session):
         Repo(db_session), WrongASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
     )
     session = service.start_session("daily.greeting")
-    service.next_task(session.id)
+    question = service.next_task(session.id)["promptText"]
     miss_retell(service, session.id)
     wrong_reader = DrillService(
         Repo(db_session), WrongASR(), QuietAssessment(), FakeTTS(), QuietLLM(), hotwords=[]
@@ -1756,7 +1772,7 @@ def test_a_failed_read_aloud_adds_no_missing_chunk(db_session):
         duration_ms=4000,
     )
     assert [(row.kind, row.key, row.evidence_count) for row in service.repo.list_weakness()] == [
-        ("fluency", "retell_miss", 1)
+        ("fluency", normalize_text(question), 1)
     ]
 
 
