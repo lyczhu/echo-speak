@@ -127,14 +127,15 @@ def can_be_repeat_target(text: str) -> bool:
     return len(content_words(text)) >= MIN_TARGET_CONTENT_WORDS
 
 
-def retell_ok(transcript: str, reference: str) -> bool:
-    """Retelling counts as understood when 60% of the reference content words appear in the
-    transcript. Function words and inflection are ignored, so paraphrasing is allowed: a question
-    like "What did you work on yesterday?" is judged on work / yesterday, not on "did"."""
+def retell_ok(transcript: str, reference: str, *, min_coverage: float = 0.6) -> bool:
+    """Content-word coverage of the reference in the transcript, ignoring function words and
+    inflection. The default 0.6 judges a gist retell where paraphrase is allowed; verbatim
+    contexts (review, read-aloud, retake) pass min_coverage=1.0 so a meaning-changing word fails.
+    """
     wanted = content_words(reference)
     if not wanted:
         return False
-    return len(wanted & content_words(transcript)) / len(wanted) >= 0.6
+    return len(wanted & content_words(transcript)) / len(wanted) >= min_coverage
 
 
 # An answer that reuses this much of the question without adding content is the learner reading

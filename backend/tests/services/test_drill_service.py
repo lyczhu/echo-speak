@@ -1821,3 +1821,40 @@ def test_transcript_correction_updates_the_read_aloud_verdict(db_session):
     got = service.edit_transcript(read["turnId"], question)
     assert got["retellOk"] is True
     assert service.next_task(session.id)["kind"] == "speak_answer"
+
+
+def test_read_aloud_requires_every_content_word(db_session):
+    seed_scenarios(db_session)
+    service = DrillService(
+        Repo(db_session), WrongASR(), FakeAssessment(), FakeTTS(), FakeLLM(), hotwords=[]
+    )
+    session = service.start_session("daily.greeting")
+    service.next_task(session.id)
+    target = "Sorry, I have a difficult bug."
+    service.repo.update_session_prompt(session.id, target)
+    service.repo.insert_turn(
+        session_id=session.id,
+        index=0,
+        kind="listen_retell",
+        transcript="x",
+        retell_ok=False,
+        target_text=target,
+    )
+    # 2 of 3 content words match, but bug -> bar changes the meaning: the gate must stay shut.
+    near = DrillService(
+        Repo(db_session),
+        EchoASR("Sorry, I have a difficult bar."),
+        QuietAssessment(),
+        FakeTTS(),
+        FakeLLM(),
+        hotwords=[],
+    )
+    read = submit_full(
+        near,
+        session_id=session.id,
+        kind="repeat_after",
+        audio=REAL_WAV,
+        ext="wav",
+        duration_ms=4000,
+    )
+    assert read["retellOk"] is False

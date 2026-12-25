@@ -1,4 +1,4 @@
-from app.domain.drill import can_be_repeat_target, echoes_prompt
+from app.domain.drill import can_be_repeat_target, echoes_prompt, retell_ok
 
 
 def test_fragment_is_not_a_repeat_target():
@@ -40,3 +40,12 @@ def test_answering_an_introduction_is_not_an_echo():
 
 def test_a_prompt_without_content_words_cannot_be_echoed():
     assert not echoes_prompt("anything", "How are you?")
+
+
+def test_full_coverage_requires_every_content_word():
+    reference = "Sorry, I have a difficult bug."
+    # Verbatim contexts (review / read-aloud / retake) must not pass a meaning-changing word.
+    assert not retell_ok("Sorry, I have a difficult bar.", reference, min_coverage=1.0)
+    assert retell_ok("Sorry, I have a difficult bug.", reference, min_coverage=1.0)
+    # Inflection is still ignored at full coverage: worked / work stem alike.
+    assert retell_ok("I work on the login page.", "I worked on the login page.", min_coverage=1.0)

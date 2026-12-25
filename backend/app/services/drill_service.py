@@ -338,8 +338,8 @@ class DrillService:
                 pending = True
         if kind == "repeat_after":
             # The client gates the listening read-aloud on this verdict; the answer retake only
-            # reports it.
-            retell = retell_ok(asr_result.text, target_text or "")
+            # reports it. Both say a known sentence back, so every content word must be present.
+            retell = retell_ok(asr_result.text, target_text or "", min_coverage=1.0)
 
         turn = self.repo.insert_turn(
             session_id=session_id,
@@ -473,7 +473,7 @@ class DrillService:
         if (
             answer_repeat
             and turn.target_text
-            and not retell_ok(transcript, turn.target_text)
+            and not retell_ok(transcript, turn.target_text, min_coverage=1.0)
         ):
             # The learner had the sentence in front of them and still could not say it back;
             # that is a missing phrase, not a pronunciation miss.
@@ -484,7 +484,7 @@ class DrillService:
         if (
             answer_repeat
             and not any(item.severity == "blocking" for item in pronounced)
-            and retell_ok(transcript, turn.target_text or "")
+            and retell_ok(transcript, turn.target_text or "", min_coverage=1.0)
         ):
             scenario = (
                 self.repo.find_scenario_by_id(session.scenario_id)
@@ -592,7 +592,9 @@ class DrillService:
         # that verdict; otherwise a reading the ASR misheard stays locked after being fixed.
         retell = None
         if turn.kind in ("listen_retell", "repeat_after") and turn.target_text:
-            retell = retell_ok(cleaned, turn.target_text)
+            # A retell is judged on gist; a read-aloud or retake says a known sentence verbatim.
+            coverage = 0.6 if turn.kind == "listen_retell" else 1.0
+            retell = retell_ok(cleaned, turn.target_text, min_coverage=coverage)
         self.repo.update_turn(
             turn_id, transcript=cleaned, transcript_edited=True, retell_ok=retell
         )

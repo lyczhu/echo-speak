@@ -93,7 +93,7 @@ class ReviewService:
         pcm = to_pcm16k(audio, ext)
         if peak_of(pcm) < SILENCE_PEAK:
             raise ValueError(EMPTY_TAKE)
-        recalled = retell_ok(asr_result.text, chunk.text_en)
+        recalled = retell_ok(asr_result.text, chunk.text_en, min_coverage=1.0)
 
         # A review take is its own session: it has no turn order and must not feed the drill's
         # level logic, which reads only listening turns.

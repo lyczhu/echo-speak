@@ -157,6 +157,17 @@ def test_a_missed_review_brings_the_chunk_back(db_session):
     assert (row.reps, row.lapses) == (0, 1)
 
 
+def test_a_review_take_must_say_every_content_word(db_session):
+    seed_chunk(db_session)
+    # went / office match but yesterday -> today changes the meaning: a verbatim recall must fail
+    # even though two of three content words are present.
+    service = build_service(db_session, asr=EchoASR("I went to the office today."))
+    chunk_id = service.next_chunk()["chunkId"]
+
+    result = submit_full(service, chunk_id=chunk_id, audio=REAL_WAV, ext="wav", duration_ms=4000)
+    assert result["retellOk"] is False
+
+
 def test_a_misread_phrase_keeps_the_pass_but_names_the_phone(db_session):
     seed_chunk(db_session)
     service = build_service(db_session, assessment=FakeAssessment(phone_score=12))
