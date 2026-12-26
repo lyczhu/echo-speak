@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { describeWeak } from '../../src/lib/weak'
+import { describeWeak, groupWeak } from '../../src/lib/weak'
 
 test('a phoneme key names the word and which sound it was', () => {
   expect(describeWeak('phoneme', 'think#0', 3)).toEqual({
@@ -56,4 +56,19 @@ test('a sentence weakness displays the readable original when provided', () => {
   expect(
     describeWeak('missing_chunk', 'i think it is fine', 1, 'I think it is fine.').word,
   ).toBe('I think it is fine.')
+})
+
+test('weakness groups split pronunciation from sentence items, empty groups hidden', () => {
+  const entry = (kind: string, key: string) => ({ kind, key, ...describeWeak(kind, key, 1) })
+  const groups = groupWeak([
+    entry('phoneme', 'think#0'),
+    entry('fluency', 'is it your phone again'),
+    entry('missing_chunk', 'i think it is fine'),
+  ])
+  expect(groups.map((g) => g.title)).toEqual(['发音弱项', '句子弱项'])
+  expect(groups[0].items).toHaveLength(1)
+  expect(groups[1].items).toHaveLength(2)
+  // Only sentence items: the pronunciation group is omitted entirely.
+  expect(groupWeak([entry('fluency', 'x')]).map((g) => g.title)).toEqual(['句子弱项'])
+  expect(groupWeak([])).toEqual([])
 })
