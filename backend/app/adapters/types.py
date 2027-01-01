@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from typing import Protocol
 
 from pydantic import BaseModel, Field
@@ -33,6 +34,8 @@ class SentenceAssessment(BaseModel):
 class ASRResult(BaseModel):
     text: str
     words: list[WordTimestamp] = Field(default_factory=list)
+    # Absent for vendors that do not report it; callers must treat None as "confidence unknown".
+    confidence: float | None = None
 
 
 class ASRProvider(Protocol):
@@ -52,3 +55,7 @@ class TTSProvider(Protocol):
 
 class LLMProvider(Protocol):
     def json(self, system: str, user: str, schema: type[BaseModel]) -> BaseModel: ...
+
+    def stream(
+        self, system: str, messages: list[dict], *, temperature: float = 0.7
+    ) -> Iterator[str]: ...

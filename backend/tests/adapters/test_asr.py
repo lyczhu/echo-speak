@@ -76,3 +76,28 @@ def test_requests_english_only_recognition(monkeypatch):
     monkeypatch.setattr("app.adapters.asr.httpx.post", fake_post)
     AudioASR().transcribe(b"x", ext="mp3")
     assert captured["payload"]["parameters"]["language_hints"] == ["en"]
+
+
+def test_confidence_is_kept_when_the_vendor_reports_it(monkeypatch):
+    class FakeResponse:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"sentence": {"text": "hello", "confidence": 0.72}}
+
+    monkeypatch.setattr("app.adapters.asr.httpx.post", lambda *a, **k: FakeResponse())
+    result = AudioASR().transcribe(b"x", ext="mp3")
+    assert result.confidence == pytest.approx(0.72)
+
+
+def test_confidence_stays_none_when_the_vendor_omits_it(monkeypatch):
+    class FakeResponse:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"sentence": {"text": "hello"}}
+
+    monkeypatch.setattr("app.adapters.asr.httpx.post", lambda *a, **k: FakeResponse())
+    assert AudioASR().transcribe(b"x", ext="mp3").confidence is None

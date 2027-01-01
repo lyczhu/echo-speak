@@ -68,5 +68,10 @@ class AudioASR:
 
         sentence = (resp.json() or {}).get("sentence") or {}
         # Word timings come back without a confidence and nothing reads them, so only the
-        # transcript is kept.
-        return ASRResult(text=(sentence.get("text") or "").strip())
+        # transcript is kept. Confidence is optional because the field is vendor-specific: when
+        # it is absent the low-confidence retry rule cannot fire, which is safer than guessing.
+        raw_conf = sentence.get("confidence")
+        return ASRResult(
+            text=(sentence.get("text") or "").strip(),
+            confidence=float(raw_conf) if isinstance(raw_conf, (int, float)) else None,
+        )
