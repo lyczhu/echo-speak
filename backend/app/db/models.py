@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, func
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -62,6 +62,8 @@ class Scenario(OwnedMixin, Base):
     goal: Mapped[str] = mapped_column(String)
     chunk_seeds: Mapped[list] = mapped_column(JSON, default=list)
     prompts: Mapped[list] = mapped_column(JSON, default=list)
+    # 1-3 English must-say points per scene; roleplay goals are judged against these.
+    goal_points: Mapped[list] = mapped_column(JSON, default=list)
 
 
 class Session(OwnedMixin, Base):
@@ -187,4 +189,49 @@ class ProviderLog(OwnedMixin, Base):
     input_units: Mapped[int] = mapped_column(Integer, default=0)
     cost_estimate: Mapped[int] = mapped_column(Integer, default=0)  # micro-units
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    prompt_version: Mapped[str | None] = mapped_column(String, nullable=True)
+
+
+class ChatSession(OwnedMixin, Base):
+    __tablename__ = "chat_session"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    mode: Mapped[str] = mapped_column(String)  # roleplay / free
+    scenario_slug: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Frozen at open: the level drives reply length, the rate drives audio speed.
+    level: Mapped[int] = mapped_column(Integer)
+    rate: Mapped[float] = mapped_column(Float)
+    goal_points: Mapped[list] = mapped_column(JSON, default=list)
+    soft_limit_sec: Mapped[int] = mapped_column(Integer)
+    hard_limit_sec: Mapped[int] = mapped_column(Integer)
+    turn_count: Mapped[int] = mapped_column(Integer, default=0)
+    spoken_ms: Mapped[int] = mapped_column(Integer, default=0)
+    confusion_count: Mapped[int] = mapped_column(Integer, default=0)
+    review_status: Mapped[str] = mapped_column(String, default="none")  # none/pending/ready/failed
+    review_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    opened_at: Mapped[datetime] = mapped_column(DateTime, default=naive_utcnow)
+    ends_at: Mapped[datetime] = mapped_column(DateTime, default=naive_utcnow)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class ChatTurn(OwnedMixin, Base):
+    __tablename__ = "chat_turn"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    session_id: Mapped[str] = mapped_column(ForeignKey("chat_session.id"), index=True)
+    idx: Mapped[int] = mapped_column(Integer)
+    role: Mapped[str] = mapped_column(String)  # user / ai
+    # Client-generated so a retried submission replays instead of re-running the providers.
+    utterance_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    audio_path: Mapped[str | None] = mapped_column(String, nullable=True)
+    audio_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    transcript: Mapped[str | None] = mapped_column(String, nullable=True)
+    transcript_edited: Mapped[bool] = mapped_column(Boolean, default=False)
+    # What the learner heard, marker already stripped: a replay re-emits these sentences and the
+    # parsed hint without calling the providers again.
+    reply: Mapped[str | None] = mapped_column(String, nullable=True)
+    hint: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    asr_conf: Mapped[float | None] = mapped_column(Float, nullable=True)
+    interrupted: Mapped[bool] = mapped_column(Boolean, default=False)
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     prompt_version: Mapped[str | None] = mapped_column(String, nullable=True)

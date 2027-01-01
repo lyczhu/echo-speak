@@ -1788,18 +1788,98 @@ SCENARIOS: list[dict] = [
 ]
 
 
+# Must-say points for the roleplay goals, drafted by scripts/gen_goal_points.py and proofread by
+# hand. A point is the learner's own words, one or two key words, so the goal counts as covered
+# when any of them comes back inside a differently worded sentence.
+GOAL_POINTS: dict[str, list[dict]] = {
+    "daily.greeting": [
+        {"en": "hello", "zh": "打招呼"},
+        {"en": "my name is", "zh": "介绍自己的名字"},
+    ],
+    "daily.opinion": [
+        {"en": "I liked it", "zh": "表达喜欢"},
+        {"en": "because it was ...", "zh": "说明理由"},
+    ],
+    "daily.plans": [
+        {"en": "your weekend plan", "zh": "说周末安排"},
+        {"en": "come with me", "zh": "发出邀约"},
+    ],
+    "daily.problem": [
+        {"en": "I have a problem", "zh": "说明有麻烦"},
+        {"en": "can you help me", "zh": "请求帮助"},
+    ],
+    "daily.smalltalk": [
+        {"en": "weather today", "zh": "聊今天的天气"},
+        {"en": "weekend plans", "zh": "说周末安排"},
+        {"en": "your week", "zh": "问对方近况"},
+    ],
+    "dev.clarify": [
+        {"en": "sorry, I didn't catch that", "zh": "没听清请再说"},
+        {"en": "can you say that again", "zh": "请再说一遍"},
+        {"en": "do you mean ...?", "zh": "确认对方意思"},
+    ],
+    "dev.disagree": [
+        {"en": "I'm not sure this will work", "zh": "表示不确定可行"},
+        {"en": "maybe we could try another way", "zh": "提出另一种做法"},
+        {"en": "what do you think", "zh": "询问对方意见"},
+    ],
+    "dev.explain_bug": [
+        {"en": "an error or crash", "zh": "说明错误现象"},
+        {"en": "when it happens", "zh": "说明触发条件"},
+    ],
+    "dev.meeting_sync": [
+        {"en": "progress so far", "zh": "说明目前进展"},
+        {"en": "next step", "zh": "说明下一步计划"},
+    ],
+    "dev.standup": [
+        {"en": "yesterday I did", "zh": "说昨天做了什么"},
+        {"en": "today I will", "zh": "说今天要做什么"},
+        {"en": "no blockers", "zh": "说明有无阻塞"},
+    ],
+    "client.confirm_requirements": [
+        {"en": "restate the request", "zh": "复述需求"},
+        {"en": "confirm understanding", "zh": "确认理解"},
+        {"en": "ask about scope or edge cases", "zh": "澄清边界"},
+    ],
+    "client.raise_blocker": [
+        {"en": "blocked on something", "zh": "说明当前阻塞"},
+        {"en": "need you to provide", "zh": "请客户配合提供"},
+    ],
+    "client.report_delivery": [
+        {"en": "here is the finished deliverable", "zh": "说明交付内容"},
+        {"en": "how to use it", "zh": "说明使用方式"},
+        {"en": "please note these cautions", "zh": "说明注意事项"},
+    ],
+    "job.ask_questions": [
+        {"en": "about the role", "zh": "问岗位本身"},
+        {"en": "about next steps", "zh": "问后续流程"},
+    ],
+    "job.explain_experience": [
+        {"en": "the project background", "zh": "讲项目背景"},
+        {"en": "your role in it", "zh": "说明你的角色"},
+        {"en": "the result or outcome", "zh": "说明项目结果"},
+    ],
+    "job.self_intro": [
+        {"en": "my background", "zh": "说明个人背景"},
+        {"en": "my current role", "zh": "说明当前职位"},
+    ],
+}
+
+
 def seed_scenarios(session: Session) -> None:
     existing = {row.slug: row for row in session.scalars(select(Scenario)).all()}
     for row in SCENARIOS:
+        goal_points = GOAL_POINTS.get(row["slug"], [])
         current = existing.get(row["slug"])
         if current is None:
-            session.add(Scenario(id=f"scenario:{row['slug']}", **row))
+            session.add(Scenario(id=f"scenario:{row['slug']}", goal_points=goal_points, **row))
             continue
         current.domain = row["domain"]
         current.title_en = row.get("title_en")
         current.role_prompt = row["role_prompt"]
         current.goal = row["goal"]
         current.chunk_seeds = row["chunk_seeds"]
+        current.goal_points = goal_points
         # Prompt templates change with the content work too. Skipping them makes a reseed look
         # successful while pick_prompt keeps serving the old sentences.
         current.prompts = row.get("prompts", [])
