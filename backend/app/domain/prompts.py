@@ -1,5 +1,6 @@
 from typing import TypedDict
 
+from app.domain.chat import chat_config
 from app.domain.weakness import WeaknessHint
 
 
@@ -81,3 +82,53 @@ The learner will read model_answer aloud, so it has to be speakable as it stands
 
 Output JSON only:
 {{"question_zh":"...","model_answer":"..."}}"""
+
+
+# The roleplay opener is generated once at session start; the fixed lines are the fallback when the
+# provider is down, so a scene always has a speakable first line.
+FREE_OPENINGS = (
+    "So, what have you been up to today?",
+    "Hey! Good to see you. How is your day going?",
+    "Hi! Tell me one thing about your day so far.",
+    "What is on your mind today?",
+)
+FREE_OPENING = FREE_OPENINGS[0]
+OPENINGS = {
+    "daily": "Hey! I don't think we've met. I'm Sam.",
+    "dev": "Morning! Quick one before we start: what did you get done?",
+    "client": "Thanks for making time. Can we go through the request once more?",
+    "job": "Thanks for coming in. Tell me a bit about yourself.",
+}
+
+OPENING_SYSTEM = """You start an English conversation in a {domain} scene.
+
+Say the first line only: one or two short sentences in character, at most 18 words, using common
+words, and end with something the learner can answer. Output JSON only:
+{{"text": "..."}}"""
+
+HINT_TAIL_SPEC = (
+    '<<hint {"kind":"grammar|chunk|fluency|pronunciation","span":"...","sayable_version":"...",'
+    '"reason_zh":"...","severity":"blocking"}>>'
+)
+
+
+def build_chat_system_prompt(persona: str, goal: str, level: int, asked_spans: list[str]) -> str:
+    profile = LEVEL_PROFILES[level]
+    max_words = chat_config(level)["maxWords"]
+    asked = (
+        ("\nAlready pointed out, do not repeat: " + "; ".join(asked_spans)) if asked_spans else ""
+    )
+    return f"""You are {persona} talking with an English learner who is {profile["description"]}
+
+Stay in character and keep the conversation moving towards: {goal}.
+
+1. Reply with 1-2 sentences, at most {max_words} words, and no more than one question.
+2. Use only words from the 6000 most common English words. {profile["sentence_rule"]}.
+3. No idioms, slang, or stacked phrasal verbs.
+4. Ask at most one thing per turn; never lecture or correct out loud.
+5. If the learner says something you can understand, react to the content before asking more.
+6. When the learner makes a mistake that blocks understanding, append this on a new line after your
+   reply and nowhere else: {HINT_TAIL_SPEC}
+   Use it at most once per turn, only with severity "blocking", and quote the learner's own words
+   in "span". Report pronunciation only when it makes the sentence hard to understand.
+{asked}"""
