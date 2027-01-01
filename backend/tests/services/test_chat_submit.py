@@ -272,3 +272,28 @@ def test_the_pace_and_duration_are_accumulated(db_session):
     )
     stored = service.repo.find_chat(opened["sessionId"])
     assert stored.spoken_ms == 2400
+
+
+def test_turn_end_reports_the_goal_points_reached(db_session):
+    service = build(db_session)
+    opened = service.open("roleplay", "daily.greeting")
+
+    got = service.submit(
+        session_id=opened["sessionId"], audio=AUDIO, ext="wav", duration_ms=600, utterance_id="u1"
+    )
+
+    turn_end = next(row for row in got["events"] if row["event"] == "turn_end")
+    # This sentence never says the point's key word, so nothing is covered yet.
+    assert turn_end["data"]["goalProgress"] == {"done": 0, "total": 1}
+
+
+def test_a_covered_goal_point_counts_immediately(db_session):
+    service = build(db_session, asr=StubASR(text="Hello, I am Sam."))
+    opened = service.open("roleplay", "daily.greeting")
+
+    got = service.submit(
+        session_id=opened["sessionId"], audio=AUDIO, ext="wav", duration_ms=600, utterance_id="u2"
+    )
+
+    turn_end = next(row for row in got["events"] if row["event"] == "turn_end")
+    assert turn_end["data"]["goalProgress"] == {"done": 1, "total": 1}

@@ -1,5 +1,5 @@
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -15,23 +15,30 @@ from app.domain.chat import (
     accept_hint,
     chat_config,
     digest,
+    extended_limits,
     goal_progress,
     limits_for,
     parse_hint_tail,
     pick_review_items,
     session_stats,
+    turn_timeline,
 )
 from app.domain.coach import COACH_PROMPT_VERSION, analyze_turn
-from app.domain.drill import SPEED_BY_LEVEL, retell_ok
+from app.domain.drill import SPEED_BY_LEVEL, can_be_repeat_target, retell_ok, scene_reason
 from app.domain.level import ExpressionSession, next_speaking_level
 from app.domain.prompts import (
     FREE_OPENING,
     FREE_OPENINGS,
     LEVEL_PROFILES,
+    MANUAL_HINT_SYSTEM,
+    NUDGE_FALLBACK,
+    NUDGE_FALLBACK_ALT,
+    NUDGE_SYSTEM,
     OPENING_SYSTEM,
     OPENINGS,
     build_chat_system_prompt,
 )
+from app.domain.vocab import tokens
 from app.domain.weakness import normalize_text
 from app.lib.audio import EMPTY_TAKE, MIME, MIN_AUDIO_BYTES, SILENCE_PEAK, peak_of, to_pcm16k
 from app.lib.cost import asr_cost, assessment_cost, llm_cost
@@ -58,6 +65,14 @@ class Translation(BaseModel):
     zh: str
 
 
+class ManualHint(BaseModel):
+    text: str = Field(min_length=1, max_length=200)
+
+
+class Nudge(BaseModel):
+    text: str = Field(min_length=1, max_length=120)
+
+
 TRANSLATE_SYSTEM = """Translate the English sentence into natural spoken Chinese.
 Match the speaker's tone, keep it short, and do not explain. Output JSON only:
 {{"zh": "..."}}"""
@@ -66,6 +81,11 @@ Match the speaker's tone, keep it short, and do not explain. Output JSON only:
 # button costs nothing after the first time. The cap keeps a long session from growing forever.
 _TRANSLATIONS: dict[str, str] = {}
 _TRANSLATION_LIMIT = 200
+
+
+# Last nudge per session: a nudge is played and dropped, so this is the only place the next one
+# can learn what was already asked.
+_NUDGES: dict[str, str] = {}
 
 
 class ChatService:
@@ -128,6 +148,32 @@ class ChatService:
             "hardLimitSec": hard,
             "endsAt": f"{session.ends_at.isoformat()}Z",
             "challengePoints": list(session.goal_points or []),
+            "goalProgress": {"done": 0, "total": len(session.goal_points or [])},
+            "extended": bool(session.extended),
+        }
+
+    def extend(self, session_id: str) -> dict:
+        """One extension per session: it moves both limits and the deadline, so the timer keeps
+        counting from the same opening moment instead of restarting."""
+        session = self.repo.find_chat(session_id)
+        if session is None:
+            raise ValueError(f"unknown session {session_id}")
+        if session.extended:
+            raise ValueError("只能延长一次")
+        soft, hard = extended_limits(session.mode, session.soft_limit_sec, session.hard_limit_sec)
+        ends_at = session.opened_at + timedelta(seconds=hard)
+        self.repo.update_chat(
+            session_id,
+            extended=True,
+            soft_limit_sec=soft,
+            hard_limit_sec=hard,
+            ends_at=ends_at,
+        )
+        return {
+            "softLimitSec": soft,
+            "hardLimitSec": hard,
+            "endsAt": f"{ends_at.isoformat()}Z",
+            "extended": True,
         }
 
     def submit(
@@ -225,6 +271,8 @@ class ChatService:
         if hint:
             self.repo.update_chat_turn(user_turn.id, hint=hint)
 
+        progress = goal_progress(list(session.goal_points or []), self._user_texts(session_id))
+        reached, total = sum(progress), len(progress)
         events = [
             {
                 "event": "asr",
@@ -234,16 +282,24 @@ class ChatService:
         if hint:
             events.append({"event": "hint", "data": hint})
         events.extend(self._reply_events(sentences, session.rate))
-        events.append({"event": "turn_end", "data": {"turnId": ai_turn.id, "audioMs": duration_ms}})
-        progress = goal_progress(list(session.goal_points or []), self._user_texts(session_id))
+        events.append(
+            {
+                "event": "turn_end",
+                "data": {
+                    "turnId": ai_turn.id,
+                    "audioMs": duration_ms,
+                    "goalProgress": {"done": reached, "total": total},
+                },
+            }
+        )
         return {
             "turnId": user_turn.id,
             "asr": {"text": heard, "confidence": result.confidence},
             "events": events,
             "turnCount": turns_now,
             "spokenMs": spoken_now,
-            "reached": sum(progress),
-            "total": len(progress),
+            "reached": reached,
+            "total": total,
             "finished": False,
         }
 
@@ -280,6 +336,79 @@ class ChatService:
             _TRANSLATIONS.clear()
         _TRANSLATIONS[cleaned] = zh
         return {"zh": zh}
+
+    def hint(self, session_id: str) -> dict:
+        """A line the learner can read back. It is counted and never stored as a turn: the review
+        must be able to tell prompted speech from unprompted, and a prompt has no answer to grade."""
+        session = self.repo.find_chat(session_id)
+        if session is None:
+            raise ValueError(f"unknown session {session_id}")
+        turns = self.repo.chat_turns(session_id)
+        last_ai = next((turn for turn in reversed(turns) if turn.role == "ai" and turn.reply), None)
+        if last_ai is None:
+            raise ValueError("还没有可提示的句子")
+        cap = chat_config(session.level)["maxWords"]
+        with log_provider(
+            self.repo.s,
+            provider=self.llm.name,
+            model=self.llm.model,
+            prompt_version=CHAT_PROMPT_VERSION,
+        ) as record:
+            got = self.llm.json(
+                MANUAL_HINT_SYSTEM.format(max_words=cap),
+                f"Goal: {self._goal(session)}\nPartner said: {last_ai.reply}",
+                ManualHint,
+            )
+            self._record_llm_usage(record)
+        sayable = got.text.strip()
+        if not can_be_repeat_target(sayable) or len(tokens(sayable)) > cap + 2:
+            raise ValueError("提示句不可用，请再说一次")
+        self.repo.update_chat(session_id, hint_used=session.hint_used + 1)
+        return {"sayable": sayable, "reasonZh": "照着说这句就行"}
+
+    def nudge(self, session_id: str) -> dict:
+        """One shorter question after ten silent seconds. It is played and dropped: a nudge is not
+        a turn, so it never enters the history or the review."""
+        session = self.repo.find_chat(session_id)
+        if session is None:
+            raise ValueError(f"unknown session {session_id}")
+        turns = self.repo.chat_turns(session_id)
+        last_ai = next((turn for turn in reversed(turns) if turn.role == "ai" and turn.reply), None)
+        if last_ai is None:
+            raise ValueError("还没有可追问的句子")
+        cap = chat_config(session.level)["maxWords"]
+        text = NUDGE_FALLBACK
+        try:
+            with log_provider(
+                self.repo.s,
+                provider=self.llm.name,
+                model=self.llm.model,
+                prompt_version=CHAT_PROMPT_VERSION,
+            ) as record:
+                previous = _NUDGES.get(session_id)
+                asked = f"\nDo not repeat: {previous}" if previous else ""
+                got = self.llm.json(
+                    NUDGE_SYSTEM.format(max_words=max(4, cap // 2)),
+                    f"Partner said: {last_ai.reply}{asked}",
+                    Nudge,
+                )
+                self._record_llm_usage(record)
+            candidate = got.text.strip()
+            # Shorter than the line it follows is the one rule the server can check; the prompt
+            # keeps the vocabulary the learner has already heard.
+            if (
+                candidate
+                and candidate != previous
+                and len(tokens(candidate)) < len(tokens(last_ai.reply or ""))
+            ):
+                text = candidate
+        except ProviderError:
+            text = NUDGE_FALLBACK
+        if text == previous:
+            text = NUDGE_FALLBACK_ALT
+        _NUDGES[session_id] = text
+        url = self._audio_url(text, session.rate)
+        return {"text": text, "audioUrl": url, "audioUnavailable": url == ""}
 
     def report_confusion(self, session_id: str) -> dict:
         """Two taps slow this conversation's audio only. The persistent level moves at settle time
@@ -384,6 +513,9 @@ class ChatService:
                     blocking=blocking,
                 ),
                 "said": [row["transcript"] for row in analysed][:8],
+                "timeline": turn_timeline(analysed, list(session.goal_points or [])),
+                # Filled by retake: the chunks this session actually mastered.
+                "chunks": [],
             },
         )
         self.settle_level(blocking, session_id=session_id)
@@ -487,6 +619,10 @@ class ChatService:
                 self.repo.review_chunk(chunk.id, quality=4)
             item["done"] = True
             review_body["items"] = items
+            kept = list(review_body.get("chunks") or [])
+            if target not in kept:
+                kept.append(target)
+            review_body["chunks"] = kept
             self.repo.update_chat(session_id, review_json=review_body)
         elif not retold and item.get("severity") == "blocking":
             self.repo.bump_weakness("missing_chunk", normalize_text(target))
@@ -531,13 +667,54 @@ class ChatService:
             raise ValueError(f"unknown scenario {slug}" if scenario_slug else "没有可聊的场景")
         return scenario
 
-    def _default_scenario(self) -> str | None:
-        pool = [
+    def _scenario_pool(self) -> list[str]:
+        return [
             slug
             for slug in (self.repo.ensure_user().profile or {}).get("scenarioPool") or []
             if isinstance(slug, str)
         ]
-        picked = self.repo.pick_scenario(pool or None)
+
+    def scenarios(self) -> dict:
+        """The drawer's list: the learner's own pool ranked first, everything else folded behind
+        'more scenes' so a pool of eight is not buried under the whole library."""
+        pool = self._scenario_pool()
+        now = naive_utcnow()
+        items = [
+            self._scene_card(row, evidence, now)
+            for row, evidence in self.repo.rank_scenarios(pool or None)
+        ]
+        pooled = set(pool)
+        more = (
+            [
+                self._scene_card(row, evidence, now)
+                for row, evidence in self.repo.rank_scenarios(None)
+                if row.slug not in pooled
+            ]
+            if pool
+            else []
+        )
+        return {
+            "defaultSlug": items[0]["slug"] if items else None,
+            "pool": pool,
+            "items": items,
+            "more": more,
+        }
+
+    @staticmethod
+    def _scene_card(scenario: Scenario, evidence: dict, now: datetime) -> dict:
+        return {
+            "slug": scenario.slug,
+            "domain": scenario.domain,
+            "titleZh": scenario.goal,
+            "titleEn": scenario.title_en or "",
+            "roleZh": scenario.role_prompt,
+            "goalZh": scenario.goal,
+            "challengePoints": list(scenario.goal_points or []),
+            "reasonZh": scene_reason(evidence, now),
+        }
+
+    def _default_scenario(self) -> str | None:
+        picked = self.repo.pick_scenario(self._scenario_pool() or None)
         return picked[0].slug if picked else None
 
     def _free_chat_count(self) -> int:

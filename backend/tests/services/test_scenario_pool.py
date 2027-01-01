@@ -85,6 +85,20 @@ def test_roleplay_counts_as_practice_towards_the_rotation(db_session):
     assert len(set(opened)) == 3
 
 
+def test_every_scene_comes_back_ranked_with_its_evidence(db_session):
+    service = build_service(db_session)
+    pool = ["daily.greeting", "daily.smalltalk", "dev.standup"]
+    service.repo.update_scenario_pool(pool)
+    service.start_session("dev.standup")
+
+    ranked = service.repo.rank_scenarios(pool)
+
+    # The two untouched scenes come back in slug order; the one just practiced trails them.
+    assert [row.slug for row, _ in ranked] == ["daily.greeting", "daily.smalltalk", "dev.standup"]
+    assert ranked[0][1]["lastPracticedAt"] is None
+    assert ranked[-1][1]["lastPracticedAt"] is not None
+
+
 def test_the_longest_rest_wins_when_there_is_no_evidence(db_session):
     service = build_service(db_session)
     service.repo.update_scenario_pool(["daily.greeting", "daily.smalltalk"])

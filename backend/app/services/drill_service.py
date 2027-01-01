@@ -19,6 +19,7 @@ from app.domain.drill import (
     echoes_prompt,
     pick_prompt,
     retell_ok,
+    scene_reason,
 )
 from app.domain.level import next_level, next_speaking_level
 from app.domain.weakness import normalize_text, phoneme_key, pick_phoneme
@@ -98,21 +99,9 @@ class DrillService:
             "slug": scenario.slug,
             "titleZh": scenario.goal,
             "titleEn": scenario.title_en or "",
-            "reasonZh": self._pick_reason(evidence),
+            "reasonZh": scene_reason(evidence, naive_utcnow()),
             "poolFallback": fallback,
         }
-
-    @staticmethod
-    def _pick_reason(evidence: dict) -> str:
-        if evidence["due"]:
-            return "有到期语块，先巩固"
-        if evidence["weakness"]:
-            return f"上次 {evidence['weakness']} 处薄弱，先补"
-        last = evidence["lastPracticedAt"]
-        if last is None:
-            return "还没练过"
-        days = (naive_utcnow() - last).days
-        return f"{days} 天没练过" if days >= 1 else "今天练过，轮到其他场景"
 
     def next_task(self, session_id: str) -> dict:
         session = self.repo.find_session(session_id)

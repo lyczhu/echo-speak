@@ -48,6 +48,25 @@ class StubChat:
         self.edits.append((turn_id, text))
         return {"transcript": text, "transcriptEdited": True}
 
+    def scenarios(self):
+        return {
+            "defaultSlug": "daily.greeting",
+            "pool": [],
+            "items": [{"slug": "daily.greeting", "reasonZh": "还没练过"}],
+            "more": [],
+        }
+
+    def extend(self, session_id):
+        return {
+            "softLimitSec": 300,
+            "hardLimitSec": 360,
+            "endsAt": "2026-01-01T00:06:00Z",
+            "extended": True,
+        }
+
+    def hint(self, session_id):
+        return {"sayable": "I went to the park yesterday.", "reasonZh": "照着说这句就行"}
+
 
 def install(stub):
     app.dependency_overrides[get_chat_service] = lambda: stub
@@ -63,6 +82,34 @@ def test_open_returns_the_session(client):
         assert client.post("/api/chat/sessions", json={"mode": "free"}).json()["mode"] == "free"
     finally:
         teardown()
+
+
+def test_scenarios_route_lists_the_drawer(client):
+    install(StubChat())
+    try:
+        got = client.get("/api/chat/scenarios").json()
+    finally:
+        teardown()
+    assert got["defaultSlug"] == "daily.greeting"
+    assert got["items"][0]["reasonZh"] == "还没练过"
+
+
+def test_extend_route_returns_the_new_limits(client):
+    install(StubChat())
+    try:
+        got = client.post("/api/chat/sessions/c1/extend").json()
+    finally:
+        teardown()
+    assert (got["softLimitSec"], got["hardLimitSec"]) == (300, 360)
+
+
+def test_hint_route_returns_the_sayable_line(client):
+    install(StubChat())
+    try:
+        got = client.post("/api/chat/sessions/c1/hint").json()
+    finally:
+        teardown()
+    assert got["sayable"] == "I went to the park yesterday."
 
 
 def test_an_utterance_answers_with_event_stream(client):

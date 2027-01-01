@@ -209,6 +209,10 @@ class ChatSession(OwnedMixin, Base):
     confusion_count: Mapped[int] = mapped_column(Integer, default=0)
     review_status: Mapped[str] = mapped_column(String, default="none")  # none/pending/ready/failed
     review_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # One extension per session: the proposal buys time before the hard stop, never after it.
+    extended: Mapped[bool] = mapped_column(Boolean, default=False)
+    # A pressed hint is not a turn, so the counter is what keeps prompted speech visible to review.
+    hint_used: Mapped[int] = mapped_column(Integer, default=0)
     opened_at: Mapped[datetime] = mapped_column(DateTime, default=naive_utcnow)
     ends_at: Mapped[datetime] = mapped_column(DateTime, default=naive_utcnow)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

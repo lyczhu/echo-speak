@@ -93,6 +93,24 @@ FREE_OPENINGS = (
     "What is on your mind today?",
 )
 FREE_OPENING = FREE_OPENINGS[0]
+
+MANUAL_HINT_SYSTEM = """The learner is stuck on the last line of a spoken English chat.
+Write the sentence they could say, in their own voice, one short sentence.
+Keep the same meaning and the tense they would use; add no information.
+At most {max_words} words. Output JSON only:
+{{"text": "..."}}"""
+
+NUDGE_SYSTEM = """The learner has been silent for ten seconds in a spoken English chat.
+Ask one question that is shorter and simpler than the partner's last line.
+Use only words the last line already used; ask about a different detail each time.
+At most {max_words} words. Output JSON only:
+{{"text": "..."}}"""
+
+# A nudge is a sound the learner hears, so a fixed short line beats silence when the model is down.
+NUDGE_FALLBACK = "Take your time. What do you think?"
+# The second fallback exists so two dead-model nudges never say the same thing twice.
+NUDGE_FALLBACK_ALT = "Anything you want to add?"
+
 OPENINGS = {
     "daily": "Hey! I don't think we've met. I'm Sam.",
     "dev": "Morning! Quick one before we start: what did you get done?",

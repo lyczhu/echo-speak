@@ -168,3 +168,10 @@ def test_recent_lists_saved_sessions(service):
     # The list row shows what is still owed, so an unfinished retake has to be counted.
     assert (got[0]["pendingRetell"], got[0]["reviewStatus"]) == (1, "ready")
     assert got[1]["pendingRetell"] == 0
+
+
+def test_open_reports_the_goal_points_before_the_first_turn(service):
+    got = service.open("roleplay")
+
+    assert got["goalProgress"] == {"done": 0, "total": 2}
+    assert got["extended"] is False

@@ -1,4 +1,7 @@
-from app.domain.drill import can_be_repeat_target, echoes_prompt, retell_ok
+from datetime import timedelta
+
+from app.db.models import naive_utcnow
+from app.domain.drill import can_be_repeat_target, echoes_prompt, retell_ok, scene_reason
 
 
 def test_fragment_is_not_a_repeat_target():
@@ -49,3 +52,27 @@ def test_full_coverage_requires_every_content_word():
     assert retell_ok("Sorry, I have a difficult bug.", reference, min_coverage=1.0)
     # Inflection is still ignored at full coverage: worked / work stem alike.
     assert retell_ok("I work on the login page.", "I worked on the login page.", min_coverage=1.0)
+
+
+def test_scene_reason_names_the_strongest_evidence():
+    now = naive_utcnow()
+
+    assert (
+        scene_reason({"due": True, "weakness": 0, "lastPracticedAt": None}, now)
+        == "有到期语块，先巩固"
+    )
+    assert (
+        scene_reason({"due": False, "weakness": 2, "lastPracticedAt": now}, now)
+        == "上次 2 处薄弱，先补"
+    )
+    assert scene_reason({"due": False, "weakness": 0, "lastPracticedAt": None}, now) == "还没练过"
+    assert (
+        scene_reason(
+            {"due": False, "weakness": 0, "lastPracticedAt": now - timedelta(days=14)}, now
+        )
+        == "14 天没练过"
+    )
+    assert (
+        scene_reason({"due": False, "weakness": 0, "lastPracticedAt": now}, now)
+        == "今天练过，轮到其他场景"
+    )

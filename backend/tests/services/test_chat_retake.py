@@ -143,3 +143,11 @@ def test_an_empty_take_is_rejected(db_session):
         service.retake(
             session_id=session_id, item_index=0, audio=b"tiny", ext="wav", duration_ms=10
         )
+
+
+def test_a_passed_retake_lands_in_the_chunk_list(db_session):
+    service, session_id = build(db_session)
+    service.retake(session_id=session_id, item_index=0, audio=AUDIO, ext="wav", duration_ms=800)
+
+    stored = service.repo.find_chat(session_id)
+    assert stored.review_json["chunks"] == [SAYABLE]

@@ -43,11 +43,24 @@ def open_session(body: OpenIn, service: ChatService = Depends(get_chat_service))
         raise HTTPException(404, str(exc)) from exc
 
 
+@router.get("/scenarios")
+def scenarios(service: ChatService = Depends(get_chat_service)) -> dict:
+    return service.scenarios()
+
+
 @router.get("/sessions")
 def recent(limit: int = 10, service: ChatService = Depends(get_chat_service)) -> dict:
     if not 1 <= limit <= 50:
         raise HTTPException(400, "limit must be 1-50")
     return service.recent(limit=limit)
+
+
+@router.post("/sessions/{session_id}/extend")
+def extend(session_id: str, service: ChatService = Depends(get_chat_service)) -> dict:
+    try:
+        return service.extend(session_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/utterances")
@@ -124,6 +137,22 @@ def translate(body: TranslateIn, service: ChatService = Depends(get_chat_service
         return service.translate(body.text)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/sessions/{session_id}/hint")
+def hint(session_id: str, service: ChatService = Depends(get_chat_service)) -> dict:
+    try:
+        return service.hint(session_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/sessions/{session_id}/nudge")
+def nudge(session_id: str, service: ChatService = Depends(get_chat_service)) -> dict:
+    try:
+        return service.nudge(session_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/confusion")

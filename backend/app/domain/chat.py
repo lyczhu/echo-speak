@@ -25,6 +25,10 @@ CONFIG_BY_LEVEL: dict[int, dict[str, Any]] = {
 
 LIMITS = {"roleplay": (180, 240), "free": (300, 300)}
 
+# Free chat gains three minutes because its soft limit is also the stop, so a one-minute extension
+# would read as no extension at all.
+EXTENSIONS = {"roleplay": (120, 120), "free": (180, 180)}
+
 _CLOSING_COUNT = {1: "one", 2: "two", 3: "three"}
 _LETTER_RE = re.compile(r"[A-Za-z]")
 
@@ -35,6 +39,11 @@ def chat_config(level: int) -> dict[str, Any]:
 
 def limits_for(mode: str) -> tuple[int, int]:
     return LIMITS[mode]
+
+
+def extended_limits(mode: str, soft: int, hard: int) -> tuple[int, int]:
+    add_soft, add_hard = EXTENSIONS[mode]
+    return soft + add_soft, hard + add_hard
 
 
 class ReplyStream:
@@ -226,6 +235,7 @@ def pick_review_items(turns: list[dict], recurring: list[dict], limit: int = 3) 
                     {
                         "span": span,
                         "sayable": sayable,
+                        "advanced": str(item.get("advanced_version") or "").strip(),
                         "reasonZh": str(item.get("reason_zh") or ""),
                         "severity": str(item.get("severity")),
                         "turnIdx": turn_idx,
@@ -234,6 +244,24 @@ def pick_review_items(turns: list[dict], recurring: list[dict], limit: int = 3) 
                 )
             )
     return [row for _, _, row in sorted(picked, key=lambda entry: (entry[0], entry[1]))[:limit]]
+
+
+def turn_timeline(turns: list[dict], points: list[dict]) -> list[dict]:
+    """One marker per learner turn: whether it carried a blocking error and whether it moved a goal
+    point. The report navigates by these two facts and nothing else."""
+    out: list[dict] = []
+    for turn in turns:
+        transcript = str(turn.get("transcript") or "")
+        out.append(
+            {
+                "idx": int(turn.get("idx") or 0),
+                "blocking": any(
+                    item.get("severity") == "blocking" for item in turn.get("errors") or []
+                ),
+                "goal": any(goal_progress(points, [transcript])),
+            }
+        )
+    return out
 
 
 def session_stats(session: dict, turns: list[dict], *, blocking: int) -> dict:

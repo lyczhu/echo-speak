@@ -34,6 +34,8 @@ def test_chat_session_defaults(db_session):
     assert (got.turn_count, got.spoken_ms, got.confusion_count) == (0, 0, 0)
     assert got.review_status == "none"
     assert got.user_id == "local"
+    assert got.extended is False
+    assert got.hint_used == 0
 
 
 def test_chat_turn_is_ordered_by_idx(db_session):

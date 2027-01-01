@@ -117,3 +117,13 @@ def test_a_clean_chat_leaves_the_level_alone(db_session):
     service, session_id = build(db_session, [])
     service.settle_level(0, session_id=session_id)
     assert service.repo.ensure_user().speaking_level == 2
+
+
+def test_the_review_carries_a_timeline_and_an_empty_chunk_list(db_session):
+    service, session_id = build(db_session, [])
+
+    assert service.store_review(session_id) is True
+
+    stored = service.repo.find_chat(session_id)
+    assert stored.review_json["chunks"] == []
+    assert [row["idx"] for row in stored.review_json["timeline"]] == [1]

@@ -42,20 +42,19 @@ class Repo:
             key=lambda row: (DOMAIN_ORDER.get(row.domain, 9), row.slug),
         )
 
-    def pick_scenario(self, pool: list[str] | None = None) -> tuple[Scenario, dict] | None:
-        """Rank the pool by the scene left alone the longest, whichever mode touched it last. Due
-        chunks and weakness only break a tie: as a rank of their own they pinned the same scenes to
-        the top for good."""
+    def rank_scenarios(self, pool: list[str] | None = None) -> list[tuple[Scenario, dict]]:
+        """Every candidate scene, best next first, with the evidence that ranked it. The scene left
+        alone the longest leads, whichever mode touched it last; due chunks and weakness only break
+        a tie, because as a rank of their own they pinned the same scenes to the top for good."""
         scenarios = self.list_scenarios()
         if pool:
             wanted = set(pool)
             scenarios = [row for row in scenarios if row.slug in wanted]
         if not scenarios:
-            return None
+            return []
         due = self.due_scenario_slugs()
         practiced = self.last_practiced_by_slug()
-        best: tuple[Scenario, dict] | None = None
-        best_key: tuple | None = None
+        ranked: list[tuple[tuple, Scenario, dict]] = []
         for scenario in scenarios:
             last = self.latest_session(scenario.id)
             weakness = self.session_weakness_count(last.id) if last else 0
@@ -67,9 +66,9 @@ class Repo:
                 DOMAIN_ORDER.get(scenario.domain, 9),
                 scenario.slug,
             )
-            if best_key is None or key < best_key:
-                best_key = key
-                best = (
+            ranked.append(
+                (
+                    key,
                     scenario,
                     {
                         "due": scenario.slug in due,
@@ -77,7 +76,13 @@ class Repo:
                         "lastPracticedAt": last_practiced,
                     },
                 )
-        return best
+            )
+        ranked.sort(key=lambda row: row[0])
+        return [(scenario, evidence) for _, scenario, evidence in ranked]
+
+    def pick_scenario(self, pool: list[str] | None = None) -> tuple[Scenario, dict] | None:
+        ranked = self.rank_scenarios(pool)
+        return ranked[0] if ranked else None
 
     def last_practiced_by_slug(self) -> dict[str, datetime]:
         """A scene counts as practiced whichever mode touched it: drills and roleplay both leave a

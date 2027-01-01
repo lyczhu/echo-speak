@@ -1,4 +1,5 @@
 import re
+from datetime import datetime
 
 
 def pick_prompt(prompts: list[dict], *, level: int, session_index: int) -> tuple[str, str]:
@@ -158,3 +159,16 @@ def echoes_prompt(transcript: str, prompt: str) -> bool:
     return (
         len(wanted & got) / len(wanted) >= ECHO_OVERLAP and len(got - wanted) <= ECHO_MAX_NEW_WORDS
     )
+
+
+def scene_reason(evidence: dict, now: datetime) -> str:
+    """Why this scene is next, in one line the home preview and the drawer both show."""
+    if evidence["due"]:
+        return "有到期语块，先巩固"
+    if evidence["weakness"]:
+        return f"上次 {evidence['weakness']} 处薄弱，先补"
+    last = evidence["lastPracticedAt"]
+    if last is None:
+        return "还没练过"
+    days = (now - last).days
+    return f"{days} 天没练过" if days >= 1 else "今天练过，轮到其他场景"

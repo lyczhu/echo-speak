@@ -6,11 +6,13 @@ from app.domain.chat import (
     chat_config,
     closing_line,
     digest,
+    extended_limits,
     goal_progress,
     limits_for,
     parse_hint_tail,
     pick_review_items,
     session_stats,
+    turn_timeline,
 )
 
 
@@ -293,3 +295,47 @@ def test_session_stats_counts_speaking_not_scoring():
     ]
     got = session_stats(session, turns, blocking=2)
     assert got == {"turns": 3, "spokenSec": 9, "wordsPerTurn": 3.7, "blocking": 2}
+
+
+def test_an_extension_adds_time_to_both_limits():
+    assert extended_limits("roleplay", 180, 240) == (300, 360)
+    # Free chat gains three minutes on both, because its soft limit is also its stop.
+    assert extended_limits("free", 300, 300) == (480, 480)
+
+
+def test_the_timeline_marks_blocking_and_goal_turns():
+    points = [{"en": "your weekend plan", "zh": "说周末安排"}]
+    turns = [
+        {"idx": 1, "transcript": "I went to the park.", "errors": []},
+        {
+            "idx": 3,
+            "transcript": "My weekend plan is hiking.",
+            "errors": [{"severity": "blocking"}],
+        },
+    ]
+
+    assert turn_timeline(turns, points) == [
+        {"idx": 1, "blocking": False, "goal": False},
+        {"idx": 3, "blocking": True, "goal": True},
+    ]
+
+
+def test_a_polish_version_rides_along_with_the_review_item():
+    turns = [
+        {
+            "idx": 1,
+            "errors": [
+                {
+                    "severity": "noticeable",
+                    "span": "What do you want to eat.",
+                    "sayable_version": "What do you want to eat?",
+                    "advanced_version": "What would you like to eat?",
+                    "reason_zh": "问句要用问号",
+                }
+            ],
+        }
+    ]
+
+    got = pick_review_items(turns, [])
+
+    assert got[0]["advanced"] == "What would you like to eat?"
