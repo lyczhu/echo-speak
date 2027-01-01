@@ -108,7 +108,7 @@ class DrillService:
             return "有到期语块，先巩固"
         if evidence["weakness"]:
             return f"上次 {evidence['weakness']} 处薄弱，先补"
-        last = evidence["lastStartedAt"]
+        last = evidence["lastPracticedAt"]
         if last is None:
             return "还没练过"
         days = (naive_utcnow() - last).days

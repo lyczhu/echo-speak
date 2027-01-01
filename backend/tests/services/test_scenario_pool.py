@@ -1,15 +1,16 @@
 from datetime import timedelta
 
 from app.adapters.types import ASRResult
+from app.db.chat_repo import ChatRepo
 from app.db.models import naive_utcnow
 from app.db.repo import Repo
 from app.db.seed import seed_scenarios
+from app.services.chat_service import ChatService
 from app.services.drill_service import DrillService
+from tests.services.test_chat_service import FakeASR, FakeLLM, FakeTTS
 from tests.services.test_drill_service import (
     FAKE_AUDIO,
     REAL_WAV,
-    FakeASR,
-    FakeTTS,
     QuietAssessment,
     QuietLLM,
     build_service,
@@ -49,19 +50,39 @@ def test_due_chunks_win_over_the_rotation(db_session):
     assert service.repo.find_scenario_by_id(session.scenario_id).slug == "dev.standup"
 
 
-def test_weakness_evidence_wins_over_an_unpracticed_scene(db_session):
+def test_weakness_evidence_surfaces_when_the_scene_comes_round(db_session):
     service = build_service(db_session)
     service.repo.update_scenario_pool(["daily.greeting", "dev.standup"])
-    scenario = service.repo.find_scenario_by_slug("dev.standup")
-    session = service.repo.insert_session(scenario_id=scenario.id, difficulty=2)
+    greeting = service.start_session("daily.greeting")
+    service.repo.update_session(greeting.id, started_at=naive_utcnow() - timedelta(days=3))
+    standup = service.start_session("dev.standup")
+    service.repo.update_session(standup.id, started_at=naive_utcnow() - timedelta(days=5))
     turn = service.repo.insert_turn(
-        session_id=session.id, index=0, kind="speak_answer", transcript="x"
+        session_id=standup.id, index=0, kind="speak_answer", transcript="x"
     )
     service.repo.insert_feedback([blocking_feedback(turn.id)])
 
-    assert service.next_scenario_preview()["reasonZh"] == "上次 1 处薄弱，先补"
+    # The scene left alone the longest is the one due for a turn, and its evidence explains why.
+    preview = service.next_scenario_preview()
+    assert preview["slug"] == "dev.standup"
+    assert preview["reasonZh"] == "上次 1 处薄弱，先补"
     picked = service.start_session()
     assert service.repo.find_scenario_by_id(picked.scenario_id).slug == "dev.standup"
+
+
+def test_roleplay_counts_as_practice_towards_the_rotation(db_session):
+    seed_scenarios(db_session)
+    repo = Repo(db_session)
+    service = ChatService(ChatRepo(db_session), FakeASR(), None, FakeTTS(), FakeLLM())
+    # A due chunk is what pinned this scene to the top of the ranking before roleplay was counted.
+    repo.upsert_chunk(
+        text_en="My laptop keeps crashing.",
+        intent_zh="描述麻烦并求助",
+        scenario_slug="daily.problem",
+    )
+
+    opened = [service.open("roleplay")["scenarioSlug"] for _ in range(3)]
+    assert len(set(opened)) == 3
 
 
 def test_the_longest_rest_wins_when_there_is_no_evidence(db_session):

@@ -4,6 +4,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.db.models import (
+    ChatSession,
     Chunk,
     FeedbackItem,
     LevelEvent,
@@ -20,8 +21,7 @@ from app.domain.sm2 import Sm2State, review
 from app.domain.weakness import WeaknessHint, WeaknessKind, normalize_text
 from app.lib.time import local_day_start_utc, to_local
 
-# Ties follow the product's own order: daily life first, then work scenes, instead of whatever
-# the alphabet happens to give.
+# Product-defined domain order; alphabetical tie-breaking would not reflect priority.
 DOMAIN_ORDER = {"daily": 0, "dev": 1, "client": 2, "job": 3}
 
 
@@ -43,8 +43,9 @@ class Repo:
         )
 
     def pick_scenario(self, pool: list[str] | None = None) -> tuple[Scenario, dict] | None:
-        """Rank the pool: scenes with due chunks first, then scenes whose last session left
-        weakness evidence, then the scene left alone the longest."""
+        """Rank the pool by the scene left alone the longest, whichever mode touched it last. Due
+        chunks and weakness only break a tie: as a rank of their own they pinned the same scenes to
+        the top for good."""
         scenarios = self.list_scenarios()
         if pool:
             wanted = set(pool)
@@ -52,15 +53,17 @@ class Repo:
         if not scenarios:
             return None
         due = self.due_scenario_slugs()
+        practiced = self.last_practiced_by_slug()
         best: tuple[Scenario, dict] | None = None
         best_key: tuple | None = None
         for scenario in scenarios:
             last = self.latest_session(scenario.id)
             weakness = self.session_weakness_count(last.id) if last else 0
-            rank = 0 if scenario.slug in due else 1 if weakness else 2
+            evidence = 0 if scenario.slug in due else 1 if weakness else 2
+            last_practiced = practiced.get(scenario.slug)
             key = (
-                rank,
-                last.started_at if last else datetime.min,
+                last_practiced or datetime.min,
+                evidence,
                 DOMAIN_ORDER.get(scenario.domain, 9),
                 scenario.slug,
             )
@@ -71,10 +74,29 @@ class Repo:
                     {
                         "due": scenario.slug in due,
                         "weakness": weakness,
-                        "lastStartedAt": last.started_at if last else None,
+                        "lastPracticedAt": last_practiced,
                     },
                 )
         return best
+
+    def last_practiced_by_slug(self) -> dict[str, datetime]:
+        """A scene counts as practiced whichever mode touched it: drills and roleplay both leave a
+        rest behind, so recency read from one of them alone keeps picking the same scene."""
+        rows = self.s.execute(
+            select(Scenario.slug, func.max(DrillSession.started_at))
+            .join(DrillSession, DrillSession.scenario_id == Scenario.id)
+            .group_by(Scenario.slug)
+        ).all()
+        practiced = {slug: at for slug, at in rows if at is not None}
+        chats = self.s.execute(
+            select(ChatSession.scenario_slug, func.max(ChatSession.opened_at))
+            .where(ChatSession.scenario_slug.is_not(None))
+            .group_by(ChatSession.scenario_slug)
+        ).all()
+        for slug, at in chats:
+            if at is not None and at > practiced.get(slug, datetime.min):
+                practiced[slug] = at
+        return practiced
 
     def latest_session(self, scenario_id: str) -> DrillSession | None:
         return self.s.scalars(
@@ -162,7 +184,7 @@ class Repo:
         """The answer retake must say the sentence the coach proposed for the answer itself.
 
         Listening misses are read back inside the listening turn, so their feedback never enters
-        this pool. Rows written before the target check existed may carry a fragment, so the
+        this pool. Some persisted rows carry a fragment rather than a full sentence, so the
         filter runs on read as well.
         """
         rows = self.s.scalars(
@@ -430,7 +452,7 @@ class Repo:
 
     def ensure_user(self) -> User:
         """The app is single-user, so the row is created on first read. Without it every caller
-        invents its own fallback level and a fresh install reports Lv2 in settings but drills at Lv1."""
+        invents its own fallback level and a fresh install reports inconsistent difficulties."""
         user = self.get_user()
         if user is None:
             user = User(id="local", profile={"goalNote": "", "vocabEstimate": 3000})
