@@ -118,11 +118,18 @@ async function start() {
         <span>复习 {{ due }} 句</span>
         <span class="chevron" aria-hidden="true">›</span>
       </RouterLink>
+      <p class="chat-label">对话练习</p>
+      <div class="chat-row">
+        <RouterLink class="chat-card" :to="{ path: '/chat', query: { mode: 'roleplay' } }">
+          场景演练
+        </RouterLink>
+        <RouterLink class="chat-card" :to="{ path: '/chat', query: { mode: 'free' } }">
+          自由对话
+        </RouterLink>
+      </div>
       <button class="primary" type="button" :disabled="starting" @click="start">
         <strong>{{ starting ? '正在准备…' : '开始练习' }}</strong>
-        <small v-if="next">
-          {{ next.titleZh }} · {{ next.reasonZh }}{{ next.poolFallback ? ' · 全部场景' : '' }}
-        </small>
+        <small v-if="next">{{ next.titleZh }}</small>
         <small v-else>一个场景 · 听 → 答 → 改后说</small>
       </button>
       <p v-if="failure" class="failure">{{ failure }}</p>
@@ -323,5 +330,33 @@ h1 {
   margin: 0;
   color: var(--c-danger);
   font-size: var(--font-small);
+}
+
+/* The conversation entries sit above the primary action, which stays the last and largest thing on
+   the screen: as stacked links below it they made the page read as four equal choices. */
+.chat-label {
+  margin: var(--space-2) 0 0;
+  color: var(--c-muted);
+  font-size: 13px;
+}
+
+.chat-row {
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.chat-card {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--tap);
+  border: 1px solid var(--c-border);
+  border-radius: 999px;
+  background: var(--c-surface);
+  color: var(--c-text);
+  font-size: 15px;
+  text-decoration: none;
 }
 </style>

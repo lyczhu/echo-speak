@@ -2,10 +2,17 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
-// The drill and review pages own the bottom of the screen: their record button sits exactly where
-// the tabs would be, so the bar steps aside there.
+// The drill, review and conversation pages own the bottom of the screen: their record button sits
+// exactly where the tabs would be, so the bar steps aside there.
 const route = useRoute()
-const showTabs = () => !route.path.startsWith('/drill') && !route.path.startsWith('/review')
+const showTabs = () =>
+  !route.path.startsWith('/drill') &&
+  !route.path.startsWith('/review') &&
+  !route.path.startsWith('/chat')
+
+// The conversation page owns the whole viewport: with the shell free to grow, its header and mic
+// button ended up outside the screen and the middle scrolled instead.
+const immersive = () => route.path.startsWith('/chat')
 
 // A phone browser that draws its own toolbar over the page hides whatever is pinned to the
 // layout viewport's bottom. `?debug=1` prints what the browser actually reports so the gap can
@@ -49,7 +56,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="shell">
+  <main class="shell" :class="{ immersive: immersive() }">
     <RouterView />
     <nav v-if="showTabs()" ref="bar" class="bar">
       <RouterLink to="/">今日</RouterLink>
@@ -69,6 +76,13 @@ onUnmounted(() => {
   min-height: 100vh;
   min-height: 100dvh;
   padding: calc(var(--space-4) + var(--safe-top)) var(--space-4) var(--space-4);
+}
+
+.shell.immersive {
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  padding-bottom: 0;
 }
 
 /* The bar stays in the document flow and sticks to the bottom, so a browser that paints its own

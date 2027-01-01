@@ -1,14 +1,20 @@
 <script setup lang="ts">
 import { useRouter } from 'vue-router'
 
-defineProps<{ title: string }>()
+const props = defineProps<{ title: string; to?: string }>()
 const router = useRouter()
+
+// A finished task has nothing to go back to inside the flow, so the caller names the page instead.
+function goBack() {
+  if (props.to) void router.replace(props.to)
+  else router.back()
+}
 </script>
 
 <template>
   <section class="subpage">
     <header class="head">
-      <button class="back" type="button" aria-label="返回" @click="router.back()">
+      <button class="back" type="button" aria-label="返回" @click="goBack">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
       </button>
       <h1>{{ title }}</h1>

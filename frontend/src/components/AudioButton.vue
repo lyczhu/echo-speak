@@ -8,8 +8,9 @@ const props = withDefaults(
     round?: boolean
     primary?: boolean
     preload?: 'auto' | 'none'
+    icon?: 'play' | 'speaker'
   }>(),
-  { label: '播放', round: false, primary: false, preload: 'auto' },
+  { label: '播放', round: false, primary: false, preload: 'auto', icon: 'play' },
 )
 
 // Fires on the first play of each clip: the listening turn uses it to let the record button take
@@ -98,7 +99,17 @@ onUnmounted(() => audio.value?.pause())
       @error="onStopped"
     />
     <button class="audio" type="button" :aria-label="ariaLabel" @click="toggle">
-      <svg v-if="!playing" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7z" /></svg>
+      <svg
+        v-if="!playing && icon === 'speaker'"
+        class="speaker"
+        viewBox="0 0 24 24"
+        aria-hidden="true"
+      >
+        <path d="M11 5L6 9H3v6h3l5 4z" />
+        <path d="M15.5 9.2a4 4 0 0 1 0 5.6" />
+        <path d="M18 6.8a7.5 7.5 0 0 1 0 10.4" />
+      </svg>
+      <svg v-else-if="!playing" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7z" /></svg>
       <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5h3v14H8zM13 5h3v14h-3z" /></svg>
       <span v-if="!round" class="text">{{ text }}</span>
     </button>
@@ -155,5 +166,13 @@ svg {
   width: 22px;
   height: 22px;
   fill: currentColor;
+}
+
+svg.speaker {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 </style>
