@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import ChatStage from '../components/ChatStage.vue'
 import { api } from '../lib/api'
 import { closeStream, createAudioQueue, openStream, playClip, recordSentence } from '../lib/chatAudio'
+import { readShowText, saveShowText, silenceStage } from '../lib/chat'
 import { newUtteranceId, postUtterance, sseEvents } from '../lib/chatStream'
 
 type Opened = {
@@ -20,6 +21,8 @@ type Opened = {
   hardLimitSec: number
   endsAt: string
   challengePoints: { en: string; zh?: string }[]
+  goalProgress: { done: number; total: number }
+  extended: boolean
 }
 
 const route = useRoute()
@@ -30,15 +33,19 @@ const phase = ref('opening')
 const armed = ref(false)
 const hint = ref<{ span: string; sayable: string; reasonZh: string } | null>(null)
 const error = ref('')
-const showText = ref(false)
+const showText = ref(readShowText())
 const msLeft = ref(0)
 const history = ref<{ role: 'ai' | 'user'; text: string }[]>([])
 const translations = ref<Record<string, string>>({})
 const audioByText = ref<Record<string, string[]>>({})
 
 const aiPlaying = ref(false)
+const goalProgress = ref<{ done: number; total: number } | null>(null)
+const silentMs = ref(0)
+const manualHint = ref('')
 const queue = createAudioQueue((playing) => (aiPlaying.value = playing))
 const softMs = computed(() => (session.value?.softLimitSec ?? 180) * 1000)
+const turnCount = computed(() => history.value.filter((row) => row.role === 'user').length)
 const lastAudioUrl = ref('')
 let mineUrl = ''
 
@@ -47,6 +54,11 @@ let sentence: ReturnType<typeof recordSentence> | undefined
 // A forgotten tap would otherwise record until the page is closed.
 const TAKE_LIMIT_MS = 30_000
 let takeTimer: number | undefined
+let silentTimer: number | undefined
+// Nudges are counted across the session: two unanswered ones end the conversation.
+let nudges = 0
+// One nudge at a time: the request takes seconds, and the clock keeps ticking through it.
+let nudging = false
 let deadline = 0
 let tick: number | undefined
 let wakeLock: { release(): Promise<void> } | undefined
@@ -62,6 +74,7 @@ async function begin() {
     return
   }
   deadline = new Date(session.value.endsAt).getTime()
+  goalProgress.value = session.value.goalProgress
   lastAudioUrl.value = session.value.openingAudioUrl
   audioByText.value = { [session.value.openingText]: [session.value.openingAudioUrl] }
   history.value.push({ role: 'ai', text: session.value.openingText })
@@ -89,6 +102,66 @@ async function startListening() {
   phase.value = 'listening'
   armed.value = false
   hint.value = null
+  manualHint.value = ''
+  startSilenceClock()
+}
+
+function startSilenceClock() {
+  window.clearInterval(silentTimer)
+  silentMs.value = 0
+  silentTimer = window.setInterval(() => {
+    // A take in progress is an answer already: prompting or nudging over it would talk into the mic.
+    if (phase.value !== 'listening' || armed.value) return
+    silentMs.value += 500
+    if (silenceStage(silentMs.value) === 2 && !nudging) void nudge()
+  }, 500)
+}
+
+// A prompt, not a turn: the nudge is played and forgotten, so the review never reads it as speech.
+async function nudge() {
+  if (!session.value || nudging) return
+  nudging = true
+  silentMs.value = 0
+  try {
+    if (nudges >= 2) {
+      await finish()
+      return
+    }
+    nudges += 1
+    const got = await api.post<{ text: string; audioUrl: string; audioUnavailable: boolean }>(
+      `/api/chat/sessions/${session.value.sessionId}/nudge`,
+      {},
+    )
+    history.value.push({ role: 'ai', text: got.text })
+    phase.value = 'ai_speaking'
+    if (!got.audioUnavailable) queue.play(got.audioUrl)
+    await queue.wait()
+    if (!stopped) await startListening()
+  } catch (err) {
+    error.value = (err as Error).message
+    await startListening()
+  } finally {
+    nudging = false
+  }
+}
+
+async function askHint() {
+  if (!session.value) return
+  error.value = ''
+  try {
+    const got = await api.post<{ sayable: string }>(
+      `/api/chat/sessions/${session.value.sessionId}/hint`,
+      {},
+    )
+    manualHint.value = got.sayable
+  } catch (err) {
+    error.value = (err as Error).message
+  }
+}
+
+function toggleText() {
+  showText.value = !showText.value
+  saveShowText(showText.value)
 }
 
 // Press to talk, press again to send. Listening to the room on the off chance the learner speaks
@@ -110,6 +183,8 @@ async function toggleTake() {
     sentence = recordSentence(stream)
     await sentence.start()
     armed.value = true
+    // Speaking is not silence: the ladder restarts when this take is sent.
+    silentMs.value = 0
     takeTimer = window.setTimeout(() => void submit(), TAKE_LIMIT_MS)
   } catch (err) {
     sentence = undefined
@@ -120,6 +195,7 @@ async function toggleTake() {
 async function submit() {
   if (!session.value || !sentence) return
   window.clearTimeout(takeTimer)
+  nudges = 0
   phase.value = 'transcribing'
   armed.value = false
   const take = await sentence.stop()
@@ -155,9 +231,12 @@ async function submit() {
         if (event.data.audioUrl) clips.push(event.data.audioUrl)
         phase.value = 'ai_speaking'
         if (!event.data.audioUnavailable) queue.play(event.data.audioUrl)
-      } else if (event.event === 'turn_end' && said) {
-        history.value.push({ role: 'ai', text: said })
-        audioByText.value = { ...audioByText.value, [said]: clips }
+      } else if (event.event === 'turn_end') {
+        if (said) {
+          history.value.push({ role: 'ai', text: said })
+          audioByText.value = { ...audioByText.value, [said]: clips }
+        }
+        if (event.data.goalProgress) goalProgress.value = event.data.goalProgress
       }
     }
   } catch (err) {
@@ -167,6 +246,25 @@ async function submit() {
   }
   await queue.wait()
   if (!stopped) await startListening()
+}
+
+// One extension per session; the server owns the new limits and the deadline they imply.
+async function extendChat() {
+  if (!session.value) return
+  try {
+    const got = await api.post<{ softLimitSec: number; hardLimitSec: number; endsAt: string }>(
+      `/api/chat/sessions/${session.value.sessionId}/extend`,
+      {},
+    )
+    session.value.softLimitSec = got.softLimitSec
+    session.value.hardLimitSec = got.hardLimitSec
+    session.value.endsAt = got.endsAt
+    session.value.extended = true
+    deadline = new Date(got.endsAt).getTime()
+    msLeft.value = deadline - Date.now()
+  } catch (err) {
+    error.value = (err as Error).message
+  }
 }
 
 async function main() {
@@ -230,6 +328,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   stopped = true
   window.clearInterval(tick)
+  window.clearInterval(silentTimer)
   window.clearTimeout(takeTimer)
   queue.stop()
   if (mineUrl) URL.revokeObjectURL(mineUrl)
@@ -258,13 +357,21 @@ onBeforeUnmount(() => {
       :hint="hint"
       :error="error"
       :audio-playing="aiPlaying"
+      :goal-progress="goalProgress"
+      :turn-count="turnCount"
+      :mode="session?.mode ?? 'roleplay'"
+      :extended="session?.extended ?? false"
+      :silent="silenceStage(silentMs) > 0"
+      :manual-hint="manualHint"
       @main="main"
       @back="router.back()"
       @replay="replay"
       @replay-mine="replayMine"
-      @toggle-text="showText = !showText"
+      @toggle-text="toggleText"
       @translate="translateAi"
       @end="finish"
+      @extend="extendChat"
+      @hint="askHint"
     />
   </section>
 </template>

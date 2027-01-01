@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 
-import { isUrgent, phaseAction, remainingLabel } from '../lib/chat'
+import { goalLabel, isUrgent, noticeLabel, phaseAction, remainingLabel, shouldPropose } from '../lib/chat'
 
 type Entry = { role: 'ai' | 'user'; text: string }
 
@@ -19,6 +19,12 @@ const props = defineProps<{
   hint: { span: string; sayable: string; reasonZh: string } | null
   error: string
   audioPlaying: boolean
+  goalProgress: { done: number; total: number } | null
+  turnCount: number
+  mode: string
+  extended: boolean
+  silent: boolean
+  manualHint: string
 }>()
 
 const emit = defineEmits<{
@@ -29,12 +35,21 @@ const emit = defineEmits<{
   (e: 'toggle-text'): void
   (e: 'translate', text: string): void
   (e: 'end'): void
+  (e: 'extend'): void
+  (e: 'hint'): void
 }>()
 
 const action = computed(() => phaseAction(props.phase, props.armed))
 const urgent = computed(() => isUrgent(props.msLeft, props.softMs))
 const clock = computed(() => remainingLabel(props.msLeft))
 const listening = computed(() => props.phase === 'listening')
+const goalProgressLabel = computed(() => goalLabel(props.goalProgress))
+const proposal = computed(() =>
+  shouldPropose(props.msLeft, props.softMs, props.turnCount, props.mode, props.extended),
+)
+const notice = computed(() => noticeLabel(props.msLeft))
+const extendLabel = computed(() => (props.mode === 'free' ? '再聊 3 分钟' : '再聊 2 分钟'))
+const attention = computed(() => props.silent && props.phase === 'listening' && !props.armed)
 const speaking = computed(() => props.phase === 'ai_speaking' || props.audioPlaying)
 const busy = computed(() => props.phase === 'transcribing' || props.phase === 'thinking')
 
@@ -124,6 +139,7 @@ function toggleHint() {
       </div>
       <div class="row sub">
         <span v-if="goal && goal !== title" class="goal">目标：{{ goal }}</span>
+        <span v-if="goalProgressLabel" class="points">{{ goalProgressLabel }}</span>
         <span class="clock">{{ clock }}</span>
       </div>
     </header>
@@ -224,13 +240,28 @@ function toggleHint() {
     </div>
 
     <div class="drive">
+      <p v-if="notice" class="notice">{{ notice }}</p>
+      <div v-if="proposal" class="proposal">
+        <span>聊得正好，还是收尾看复盘？</span>
+        <button class="more-time" type="button" @click="emit('extend')">{{ extendLabel }}</button>
+        <button class="quiet-end" type="button" @click="emit('end')">结束看复盘</button>
+      </div>
       <p class="state">{{ action.label }}</p>
+      <button
+        v-if="phase === 'listening' && !armed"
+        class="ask-hint"
+        type="button"
+        @click="emit('hint')"
+      >
+        提示我怎么说
+      </button>
+      <p v-if="manualHint" class="manual-hint"><span>照着说</span>{{ manualHint }}</p>
       <button
         class="main"
         type="button"
         :disabled="action.disabled"
         :data-phase="phase"
-        :class="{ live: armed }"
+        :class="{ live: armed, attention }"
         :aria-label="action.label"
         @click="emit('main')"
       >
@@ -319,6 +350,11 @@ function toggleHint() {
 .clock {
   flex-shrink: 0;
   margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.points {
+  flex-shrink: 0;
   font-variant-numeric: tabular-nums;
 }
 
@@ -633,6 +669,70 @@ function toggleHint() {
   margin: 0;
   color: var(--c-muted);
   font-size: 13px;
+}
+
+.notice {
+  margin: 0;
+  color: var(--c-danger);
+  font-size: 12px;
+}
+
+.proposal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  font-size: 13px;
+}
+
+.more-time,
+.quiet-end {
+  min-height: var(--tap);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--c-primary);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--c-primary);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.quiet-end {
+  border-color: var(--c-border);
+  color: var(--c-muted);
+}
+
+.main.attention {
+  animation: breathe 1.6s ease-in-out infinite;
+}
+
+.ask-hint {
+  min-height: var(--tap);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--c-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--c-muted);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.manual-hint {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  background: #eef3ff;
+  color: var(--c-text);
+  font-size: 14px;
+}
+
+.manual-hint span {
+  flex-shrink: 0;
+  color: var(--c-muted);
+  font-size: 12px;
 }
 
 .main {

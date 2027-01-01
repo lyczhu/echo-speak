@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
+import SceneDrawer from '../components/SceneDrawer.vue'
 import { api } from '../lib/api'
 import { levelLabel } from '../lib/level'
 
@@ -17,6 +18,8 @@ const todayDone = ref(false)
 const due = ref(0)
 // The server already knows what a slug-less start would open; say it before the tap.
 const next = ref<{ titleZh: string; reasonZh: string; poolFallback: boolean } | null>(null)
+// The scene is chosen in a drawer on this page; free chat needs no choice, so it starts on the tap.
+const drawerOpen = ref(false)
 const DAILY_GOAL_SECONDS = 60
 const seconds = computed(() => Math.round(spokenTodayMs.value / 1000))
 // The bar is a pace marker, not a score: cap it so an exceeded goal still reads as full.
@@ -59,6 +62,19 @@ async function start() {
   } finally {
     starting.value = false
   }
+}
+
+function openSceneDrawer() {
+  drawerOpen.value = true
+}
+
+function startFreeChat() {
+  router.push({ path: '/chat', query: { mode: 'free' } })
+}
+
+function startRoleplay(slug: string) {
+  drawerOpen.value = false
+  router.push({ path: '/chat', query: { mode: 'roleplay', scenario: slug } })
 }
 </script>
 
@@ -120,13 +136,10 @@ async function start() {
       </RouterLink>
       <p class="chat-label">对话练习</p>
       <div class="chat-row">
-        <RouterLink class="chat-card" :to="{ path: '/chat', query: { mode: 'roleplay' } }">
-          场景演练
-        </RouterLink>
-        <RouterLink class="chat-card" :to="{ path: '/chat', query: { mode: 'free' } }">
-          自由对话
-        </RouterLink>
+        <button class="chat-card" type="button" @click="openSceneDrawer">场景演练</button>
+        <button class="chat-card" type="button" @click="startFreeChat">自由对话</button>
       </div>
+      <SceneDrawer :open="drawerOpen" @close="drawerOpen = false" @start="startRoleplay" />
       <button class="primary" type="button" :disabled="starting" @click="start">
         <strong>{{ starting ? '正在准备…' : '开始练习' }}</strong>
         <small v-if="next">{{ next.titleZh }}</small>
@@ -356,6 +369,7 @@ h1 {
   border-radius: 999px;
   background: var(--c-surface);
   color: var(--c-text);
+  font-family: inherit;
   font-size: 15px;
   text-decoration: none;
 }
