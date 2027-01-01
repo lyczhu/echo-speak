@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
@@ -7,13 +8,17 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Scope
 
 from app.adapters.errors import ProviderError
+from app.routes.chat import router as chat_router
 from app.routes.drill import router as drill_router
 from app.routes.review import router as review_router
 from app.settings import settings
 
+log = logging.getLogger("echo.provider")
+
 app = FastAPI(title="echo-speak")
 app.include_router(drill_router)
 app.include_router(review_router)
+app.include_router(chat_router)
 
 # Vite writes the SPA build to frontend/dist, which lives two levels above app/main.py.
 # Serving it here keeps production to a single uvicorn process.
@@ -53,7 +58,10 @@ def health() -> dict[str, bool]:
 # A transcript the provider could not produce is not the learner's fault, and the stack trace of
 # a provider outage is not something the app can show either.
 @app.exception_handler(ProviderError)
-def provider_failure(_request: Request, _exc: ProviderError) -> JSONResponse:
+def provider_failure(_request: Request, exc: ProviderError) -> JSONResponse:
+    # The response stays generic; the server log keeps which provider and why, because a 503 with
+    # no detail is otherwise impossible to diagnose after the fact.
+    log.warning("provider failure provider=%s code=%s %s", exc.provider, exc.code, exc)
     return JSONResponse(status_code=503, content={"detail": "语音服务暂时不可用，请稍后再试"})
 
 

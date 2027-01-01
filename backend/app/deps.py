@@ -5,8 +5,10 @@ from app.adapters.asr import AudioASR
 from app.adapters.assessment import PronunciationAssessment
 from app.adapters.llm import ChatLLM
 from app.adapters.tts import OnlineTTS
+from app.db.chat_repo import ChatRepo
 from app.db.repo import Repo
 from app.db.session import SessionLocal, get_db
+from app.services.chat_service import ChatService
 from app.services.drill_service import DrillService
 from app.services.review_service import ReviewService
 
@@ -22,6 +24,19 @@ def get_service(db: Session = Depends(get_db)) -> DrillService:
 
 def get_review_service(db: Session = Depends(get_db)) -> ReviewService:
     return ReviewService(Repo(db), asr, assessment, tts)
+
+
+def get_chat_service(db: Session = Depends(get_db)) -> ChatService:
+    return ChatService(ChatRepo(db), asr, assessment, tts, llm)
+
+
+def review_chat_task(session_id: str) -> None:
+    """The review is off the critical path: closing must answer even when the coach is down."""
+    db = SessionLocal()
+    try:
+        ChatService(ChatRepo(db), asr, assessment, tts, llm).store_review(session_id)
+    finally:
+        db.close()
 
 
 def analyze_turn_task(turn_id: str) -> None:
